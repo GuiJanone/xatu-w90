@@ -1,6 +1,13 @@
 #include <math.h>
+#include <cmath>
+#include <fstream>
 #include <iomanip>
+#include <limits>
+#include <omp.h>
+#include <sstream>
 #include <stdlib.h>
+#include <stdexcept>
+#include <vector>
 #include "xatu/ExcitonTB.hpp"
 #include "xatu/utils.hpp"
 #include "xatu/davidson.hpp"
@@ -177,6 +184,7 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
     bool isotropic            = cfg.screeningInfo.isotropic;
     double Gcutoff            = cfg.screeningInfo.Gcutoff;
     double d                  = cfg.screeningInfo.d;
+    std::string screeningMode = cfg.screeningInfo.screeningMode;
 
     this->isscreeningset      = true;
     this->function_           = function;
@@ -184,7 +192,14 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
     this->nk_aux_             = pow(ncell_aux, 2);
     this->Gcutoff_            = Gcutoff;
     this->isotropic           = isotropic;
-    this->d_                  = d;
+    this->screeningMode_      = screeningMode;
+    this->d_                  = screeningMode == "q2d_legacy" ? d : 0.0;
+    this->cheb_order_         = cfg.screeningInfo.cheb_order;
+    this->cheb_zmin_set_      = !std::isnan(cfg.screeningInfo.cheb_zmin);
+    this->cheb_zmax_set_      = !std::isnan(cfg.screeningInfo.cheb_zmax);
+    this->cheb_zmin_          = cfg.screeningInfo.cheb_zmin;
+    this->cheb_zmax_          = cfg.screeningInfo.cheb_zmax;
+    this->cheb_margin_        = cfg.screeningInfo.cheb_margin;
 
     uint totalvbands = system->fermiLevel + 1;
     uint totalcbands = system->basisdim - totalvbands;
@@ -1101,6 +1116,76 @@ std::complex<double> ExcitonTB::rpaFT(int g, int g2, arma::rowvec q) const {
     return potential;
 }
 
+const ChebGrid& ExcitonTB::ensureChebGrid() {
+    if (this->screeningMode_ != "q2d_chebyshev") {
+        throw std::runtime_error("ensureChebGrid called outside q2d_chebyshev mode.");
+    }
+
+    if (this->chebGrid_.Nz <= 0) {
+        this->buildChebGrid();
+    }
+
+    return this->chebGrid_;
+}
+
+int ExcitonTB::findScreeningQIndex(const arma::rowvec& q) const {
+    const double tol = 1E-7;
+
+    if (!this->qpoints_list_.is_empty()) {
+        for (arma::uword iq = 0; iq < this->qpoints_list_.n_rows; ++iq) {
+            if (arma::norm(q - this->qpoints_list_.row(iq)) < tol) {
+                return static_cast<int>(iq);
+            }
+        }
+
+        std::ostringstream message;
+        message << "q2d_chebyshev: q point not found in qpoints_list_: "
+                << q(0) << " " << q(1) << " " << q(2);
+        throw std::runtime_error(message.str());
+    }
+
+    return this->system_->findEquivalentPointBZ(q, this->ncell_);
+}
+
+void ExcitonTB::buildChebyshevWStack() {
+    if (this->screeningMode_ != "q2d_chebyshev" || this->chebWStackReady_) {
+        return;
+    }
+
+    const ChebGrid& grid = ensureChebGrid();
+    arma::mat reciprocalVectors = this->trunreciprocalLattice_;
+
+    if (this->Invepsilonmatrix_.is_empty()) {
+        if (this->epsilonmatrix_.is_empty()) {
+            throw std::runtime_error("q2d_chebyshev BSE requires epsilonmatrix_ or Invepsilonmatrix_ before building W.");
+        }
+        this->invertDielectricMatrix();
+    }
+
+    const arma::uword nq = this->Invepsilonmatrix_.n_slices;
+    chebWStack_.clear();
+    chebWStack_.resize(nq);
+
+    for (arma::uword iq = 0; iq < nq; ++iq) {
+        arma::rowvec q = arma::zeros<arma::rowvec>(3);
+        if (!this->qpoints_list_.is_empty()) {
+            if (this->qpoints_list_.n_rows <= iq) {
+                throw std::runtime_error("q2d_chebyshev BSE: qpoints_list_ has fewer rows than inverse dielectric slices.");
+            }
+            q = this->qpoints_list_.row(iq);
+        }
+        else {
+            q = this->system_->kpoints.row(iq);
+        }
+
+        bool gamma_body_only = arma::norm(q) < 1E-7;
+        arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, reciprocalVectors, grid, gamma_body_only);
+        chebWStack_[iq] = this->Invepsilonmatrix_.slice(iq) * v_grid;
+    }
+
+    chebWStackReady_ = true;
+}
+
 /**
  * Routine to compute the lattice Fourier transform with the potential displaced by some
  * vectors of the motif.
@@ -1288,6 +1373,14 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
             term += conj(Ic)*this->keldyshFT(k - k2 + G)*Iv;
         }
     } else if (potential == "rpa"){
+        // rpaFT() is valid for strict-2D and legacy q2D G,G'-only dielectric matrices.
+        // q2d_chebyshev stores W with composite (G,z) indices and needs a separate
+        // z-resolved density contraction.
+        if (this->screeningMode_ == "q2d_chebyshev") {
+            return this->chebyshevRPAInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q,
+                                                     k, k2, kQ, k2Q, nGs);
+        }
+
         for(int ig = 0; ig < nGs; ig++){
             
             auto G = reciprocalVectors.row(ig) - g;
@@ -1308,6 +1401,102 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
     }
 
     return term/((std::complex<double>)totalCells);
+};
+
+std::complex<double> ExcitonTB::chebyshevRPAInteractionTerm(const arma::cx_vec& coefsK,
+                                                            const arma::cx_vec& coefsK2,
+                                                            const arma::cx_vec& coefsKQ,
+                                                            const arma::cx_vec& coefsK2Q,
+                                                            const arma::rowvec& k,
+                                                            const arma::rowvec& k2,
+                                                            const arma::rowvec& kQ,
+                                                            const arma::rowvec& k2Q,
+                                                            int nGs) {
+    const ChebGrid& grid = ensureChebGrid();
+    if (grid.Nz <= 0) {
+        throw std::runtime_error("q2d_chebyshev BSE: Chebyshev grid is not initialized.");
+    }
+    if (nGs > static_cast<int>(this->trunreciprocalLattice_.n_rows)) {
+        throw std::runtime_error("q2d_chebyshev BSE: requested nGs exceeds available reciprocal vectors.");
+    }
+
+    buildChebyshevWStack();
+
+    arma::mat reciprocalVectors = this->trunreciprocalLattice_;
+    arma::rowvec null_vector(3, arma::fill::zeros);
+
+    arma::rowvec k_dif = k - k2;
+    int k_eff_index = system_->findEquivalentPointBZ(k_dif, ncell);
+    arma::rowvec k_eff = system_->kpoints.row(k_eff_index);
+    arma::rowvec g = k_dif - k_eff;
+
+    if (this->Gc_exciton_ < 1E-6) {
+        g = null_vector;
+    }
+
+    int iq = findScreeningQIndex(k_eff);
+    if (iq < 0 || static_cast<size_t>(iq) >= chebWStack_.size()) {
+        throw std::runtime_error("q2d_chebyshev BSE: screening q index is outside W cache.");
+    }
+
+    const int Nz = grid.Nz;
+    const int nGs_exciton = nGs;
+    const int nGs_screening = this->trunreciprocalLattice_.n_rows;
+    const int Ntot = nGs_screening * Nz;
+    const arma::cx_mat& W = chebWStack_[iq];
+    if (W.n_rows != static_cast<arma::uword>(Ntot) || W.n_cols != static_cast<arma::uword>(Ntot)) {
+        throw std::runtime_error("q2d_chebyshev BSE: W dimension does not match nGs_screening*Nz.");
+    }
+
+    arma::cx_vec rho_c(Ntot, arma::fill::zeros);
+    arma::cx_vec rho_v(Ntot, arma::fill::zeros);
+
+    for (int ig = 0; ig < nGs_exciton; ++ig) {
+        arma::rowvec G = reciprocalVectors.row(ig) - g;
+
+        arma::cx_vec Dz_c = blochChebyshevDensityFactor(coefsK2Q, k2Q,
+                                                        coefsKQ, kQ,
+                                                        kQ, k2Q,
+                                                        G, grid, false);
+        arma::cx_vec Dz_v = blochChebyshevDensityFactor(coefsK2, k2,
+                                                        coefsK, k,
+                                                        k, k2,
+                                                        G, grid, false);
+
+        for (int iz = 0; iz < Nz; ++iz) {
+            rho_c(chebIndex(ig, iz, Nz)) = Dz_c(iz);
+            rho_v(chebIndex(ig, iz, Nz)) = Dz_v(iz);
+        }
+    }
+
+    arma::cx_vec weighted_rho_c = rho_c;
+    arma::cx_vec weighted_rho_v = rho_v;
+    for (int I = 0; I < Ntot; ++I) {
+        int iz = I % Nz;
+        weighted_rho_c(I) *= grid.weights(iz);
+        weighted_rho_v(I) *= grid.weights(iz);
+    }
+
+    const arma::cx_mat* Wptr = &W;
+    arma::cx_mat W_used;
+    if (arma::norm(k_eff) < 1E-7) {
+        W_used = W;
+        // The q=0 head is omitted from stored Chebyshev W and regularized by
+        // W00_at_0_, matching the old BSE treatment for scalar RPA/Keldysh.
+        for (int iz = 0; iz < Nz; ++iz) {
+            for (int jz = 0; jz < Nz; ++jz) {
+                W_used(chebIndex(0, iz, Nz), chebIndex(0, jz, Nz)) = this->W00_at_0_;
+            }
+        }
+        Wptr = &W_used;
+    }
+
+    std::complex<double> term = arma::cdot(weighted_rho_c, (*Wptr) * weighted_rho_v);
+    if (!std::isfinite(std::real(term)) || !std::isfinite(std::imag(term))) {
+        throw std::runtime_error("q2d_chebyshev BSE: non-finite screened interaction term.");
+    }
+
+    return term / static_cast<std::complex<double>>(totalCells);
 };
 
 /**
@@ -1892,6 +2081,389 @@ std::complex<double> ExcitonTB::compute_quasi2D_DielectricMatrixElement(const ar
     return epsilon;
 }
 
+arma::mat ExcitonTB::readQPointsFile(std::string kpointsfile) const {
+    std::ifstream inputfile(kpointsfile);
+    if (!inputfile) {
+        throw std::runtime_error("File for q points failed to open or does not exist: " + kpointsfile);
+    }
+
+    std::string line;
+    arma::mat q_points;
+    while (std::getline(inputfile, line)) {
+        if (line.empty()) {
+            continue;
+        }
+
+        std::istringstream iss(line);
+        double qx, qy, qz;
+        if (!(iss >> qx >> qy >> qz)) {
+            continue;
+        }
+
+        arma::rowvec qpoint{qx, qy, qz};
+        q_points.insert_rows(q_points.n_rows, qpoint);
+    }
+
+    if (q_points.n_rows == 0) {
+        throw std::runtime_error("No q points were read from file: " + kpointsfile);
+    }
+
+    return q_points;
+}
+
+ChebGrid ExcitonTB::buildChebGrid() {
+    if (this->cheb_order_ <= 0) {
+        throw std::runtime_error("Chebyshev order must be positive for q2d_chebyshev screening.");
+    }
+
+    ChebGrid grid;
+    grid.Nz = this->cheb_order_;
+
+    arma::vec atom_z = this->system->motif.col(2);
+    double z_atom_min = atom_z.min();
+    double z_atom_max = atom_z.max();
+    const double thickness = z_atom_max - z_atom_min;
+
+    if (this->cheb_zmin_set_) {
+        grid.zmin = this->cheb_zmin_;
+    }
+    else if (std::abs(thickness) < 1E-12) {
+        grid.zmin = z_atom_min - this->cheb_margin_;
+    }
+    else {
+        grid.zmin = z_atom_min - this->cheb_margin_;
+    }
+
+    if (this->cheb_zmax_set_) {
+        grid.zmax = this->cheb_zmax_;
+    }
+    else if (std::abs(thickness) < 1E-12) {
+        grid.zmax = z_atom_max + this->cheb_margin_;
+    }
+    else {
+        grid.zmax = z_atom_max + this->cheb_margin_;
+    }
+
+    if (!(grid.zmax > grid.zmin)) {
+        throw std::runtime_error("Invalid Chebyshev interval: zmax must be greater than zmin.");
+    }
+
+    if (z_atom_min < grid.zmin - 1E-10 || z_atom_max > grid.zmax + 1E-10) {
+        throw std::runtime_error("Atomic z positions must lie inside the Chebyshev interval.");
+    }
+
+    const int Nz = grid.Nz;
+    grid.x_nodes.set_size(Nz);
+    grid.z_nodes.set_size(Nz);
+    grid.weights.set_size(Nz);
+    grid.C.set_size(Nz, Nz);
+
+    for (int j = 0; j < Nz; ++j) {
+        double x = std::cos(PI * (j + 0.5) / Nz);
+        grid.x_nodes(j) = x;
+        grid.z_nodes(j) = 0.5 * (grid.zmax + grid.zmin) + 0.5 * (grid.zmax - grid.zmin) * x;
+
+        double theta = std::acos(x);
+        for (int n = 0; n < Nz; ++n) {
+            grid.C(j, n) = std::cos(n * theta);
+        }
+    }
+
+    grid.Cinv = arma::inv(grid.C);
+
+    arma::vec moments(Nz, arma::fill::zeros);
+    const double zscale = 0.5 * (grid.zmax - grid.zmin);
+    for (int n = 0; n < Nz; ++n) {
+        if (n == 0) {
+            moments(n) = 2.0 * zscale;
+        }
+        else if (n % 2 == 0) {
+            moments(n) = 2.0 * zscale / (1.0 - n * n);
+        }
+        else {
+            moments(n) = 0.0;
+        }
+    }
+    grid.weights = arma::solve(grid.C.t(), moments);
+
+    const int natoms = this->system->natoms;
+    grid.atomChebEval.set_size(natoms, Nz);
+    grid.atomDelta.set_size(natoms, Nz);
+
+    for (int a = 0; a < natoms; ++a) {
+        double z = this->system->motif.row(a)(2);
+        double x = (2.0 * z - (grid.zmax + grid.zmin)) / (grid.zmax - grid.zmin);
+        x = std::max(-1.0, std::min(1.0, x));
+        double theta = std::acos(x);
+
+        for (int n = 0; n < Nz; ++n) {
+            grid.atomChebEval(a, n) = std::cos(n * theta);
+        }
+
+        for (int j = 0; j < Nz; ++j) {
+            if (std::abs(grid.weights(j)) < 1E-14) {
+                throw std::runtime_error("Chebyshev quadrature weight is too close to zero.");
+            }
+
+            double delta = 0.0;
+            for (int n = 0; n < Nz; ++n) {
+                delta += grid.atomChebEval(a, n) * grid.Cinv(n, j);
+            }
+            grid.atomDelta(a, j) = delta / grid.weights(j);
+        }
+    }
+
+    this->validateChebGrid(grid);
+    this->chebGrid_ = grid;
+
+    std::cout << "Chebyshev q2D interval: zmin = " << std::setprecision(12) << grid.zmin
+              << ", zmax = " << grid.zmax << ", Nz = " << grid.Nz << std::endl;
+
+    return grid;
+}
+
+void ExcitonTB::validateChebGrid(const ChebGrid& grid) const {
+    const int natoms = this->system->natoms;
+    double max_error = 0.0;
+
+    for (int a = 0; a < natoms; ++a) {
+        for (int n = 0; n < grid.Nz; ++n) {
+            double reconstructed = 0.0;
+            for (int j = 0; j < grid.Nz; ++j) {
+                reconstructed += grid.weights(j) * grid.atomDelta(a, j) * grid.C(j, n);
+            }
+
+            double exact = grid.atomChebEval(a, n);
+            double error = std::abs(reconstructed - exact);
+            max_error = std::max(max_error, error);
+
+            if (n <= 2 && error > 1E-6) {
+                throw std::runtime_error("Catastrophic atomDelta validation error for a low-order Chebyshev polynomial.");
+            }
+            if (error > 1E-8) {
+                std::cout << "Warning: atomDelta Chebyshev polynomial validation error for atom "
+                          << a << ", order " << n << " is " << error << std::endl;
+            }
+        }
+    }
+
+    if (max_error > 1E-10) {
+        std::cout << "Warning: maximum atomDelta validation error = " << max_error << std::endl;
+    }
+}
+
+arma::cx_vec ExcitonTB::blochChebyshevDensityFactor(const arma::cx_vec& coefs1,
+                                                    const arma::rowvec& k_coefs1,
+                                                    const arma::cx_vec& coefs2,
+                                                    const arma::rowvec& k_coefs2,
+                                                    const arma::rowvec& phase_k1,
+                                                    const arma::rowvec& phase_k2,
+                                                    const arma::rowvec& G,
+                                                    const ChebGrid& grid,
+                                                    bool applyGaugeConversion) const {
+    std::complex<double> imag(0, 1);
+    arma::cx_vec c1 = coefs1;
+    arma::cx_vec c2 = coefs2;
+
+    if (applyGaugeConversion && this->gauge == "atomic") {
+        c1 = this->system_->latticeToAtomicGauge(coefs1, k_coefs1);
+        c2 = this->system_->latticeToAtomicGauge(coefs2, k_coefs2);
+    }
+
+    arma::cx_vec density(grid.Nz, arma::fill::zeros);
+    int index_min = 0;
+    int index_max = -1;
+
+    for (int a = 0; a < this->system->natoms; ++a) {
+        int species = this->system->motif.row(a)(3);
+        arma::rowvec atomPosition = this->system->motif.row(a).subvec(0, 2);
+        index_max += this->system->orbitals(species);
+
+        std::complex<double> orbital_sum = 0.0;
+        for (int alpha = index_min; alpha <= index_max; ++alpha) {
+            orbital_sum += std::conj(c1(alpha)) * c2(alpha);
+        }
+
+        std::complex<double> phase = std::exp(-imag * arma::dot(phase_k1 - phase_k2 + G, atomPosition));
+        for (int iz = 0; iz < grid.Nz; ++iz) {
+            density(iz) += orbital_sum * phase * grid.atomDelta(a, iz);
+        }
+
+        index_min = index_max + 1;
+    }
+
+    return density;
+}
+
+arma::cx_mat ExcitonTB::compute_chebyshev_CoulombMatrix(const arma::rowvec& q,
+                                                        const arma::mat& reciprocalVectors,
+                                                        const ChebGrid& grid,
+                                                        bool gamma_body_only) const {
+    const int nGs = reciprocalVectors.n_rows;
+    const int Nz = grid.Nz;
+    const int Ntot = nGs * Nz;
+    arma::cx_mat v_grid(Ntot, Ntot, arma::fill::zeros);
+
+    for (int iG = 0; iG < nGs; ++iG) {
+        arma::rowvec QG = q + reciprocalVectors.row(iG);
+        double QG_norm = arma::norm(QG);
+
+        if (QG_norm < 1E-7) {
+            // Match the legacy coulomb_2D_FT convention for stored dielectric output:
+            // the singular q+G block is omitted. Physical W00(q=0)
+            // regularization belongs to the later screened-interaction/BSE path.
+            continue;
+        }
+
+        double prefactor = coulomb_2D_FT(QG);
+        for (int iz = 0; iz < Nz; ++iz) {
+            for (int jz = 0; jz < Nz; ++jz) {
+                int I = chebIndex(iG, iz, Nz);
+                int J = chebIndex(iG, jz, Nz);
+                v_grid(I, J) = prefactor * std::exp(-QG_norm * std::abs(grid.z_nodes(iz) - grid.z_nodes(jz)));
+            }
+        }
+    }
+
+    return v_grid;
+}
+
+arma::cx_mat ExcitonTB::compute_chebyshev_DielectricCorrection(const arma::rowvec& q,
+                                                               const arma::mat& reciprocalVectors,
+                                                               const ChebGrid& grid,
+                                                               bool gamma_body_only) {
+    const int nGs = reciprocalVectors.n_rows;
+    const int Nz = grid.Nz;
+    const int Ntot = nGs * Nz;
+    const uint nk = this->nk_aux;
+
+    if (this->eigveckqStack_.is_empty() || this->eigvalkqStack_.is_empty()) {
+        throw std::runtime_error("H(k+q) must be diagonalized before computing the Chebyshev dielectric correction.");
+    }
+
+    int nvbands = system->fermiLevel + 1;
+    int nvbandsincluded = this->nvalencebands_;
+    int ncbandsincluded = this->nconductionbands_;
+
+    arma::cx_mat Pi_grid(Ntot, Ntot, arma::fill::zeros);
+
+    const int nTransC = ncbandsincluded;
+    const int nTransV = nvbandsincluded;
+    const int nk_int = static_cast<int>(nk);
+    const int nTasks = nTransC * nTransV * nk_int;
+    const int max_threads = omp_get_max_threads();
+    std::vector<arma::cx_mat> Pi_grid_local;
+    Pi_grid_local.reserve(max_threads);
+
+    for (int t = 0; t < max_threads; ++t) {
+        Pi_grid_local.emplace_back(Ntot, Ntot, arma::fill::zeros);
+    }
+
+    #pragma omp parallel
+    {
+        const int tid = omp_get_thread_num();
+        arma::cx_mat& Pi_private = Pi_grid_local[tid];
+
+        #pragma omp for schedule(dynamic)
+        for (int task = 0; task < nTasks; ++task) {
+            const int ik = task % nk_int;
+            const int tmp = task / nk_int;
+            const int iv_offset = tmp % nTransV;
+            const int ic_offset = tmp / nTransV;
+
+            const int ic = nvbands + ic_offset;
+            const int iv = nvbands - 1 - iv_offset;
+
+            arma::rowvec k = this->kpoints_aux.row(ik);
+            arma::rowvec kq = k + q;
+            arma::cx_vec D_cv(Ntot, arma::fill::zeros);
+            arma::cx_vec D_vc(Ntot, arma::fill::zeros);
+
+            for (int iG = 0; iG < nGs; ++iG) {
+                arma::rowvec G = reciprocalVectors.row(iG);
+                arma::cx_vec Dz_cv = blochChebyshevDensityFactor(eigveckStack_.slice(ik).col(ic),
+                                                                 k,
+                                                                 eigveckqStack_.slice(ik).col(iv),
+                                                                 kq,
+                                                                 kq, k, G, grid);
+
+                arma::cx_vec Dz_vc = blochChebyshevDensityFactor(eigveckStack_.slice(ik).col(iv),
+                                                                 k,
+                                                                 eigveckqStack_.slice(ik).col(ic),
+                                                                 kq,
+                                                                 kq, k, G, grid);
+
+                for (int iz = 0; iz < Nz; ++iz) {
+                    D_cv(chebIndex(iG, iz, Nz)) = Dz_cv(iz);
+                    D_vc(chebIndex(iG, iz, Nz)) = Dz_vc(iz);
+                }
+            }
+
+            const std::complex<double> denom_A = eigvalkqStack_.col(ik)(iv) - eigvalkStack_.col(ik)(ic);
+            const std::complex<double> denom_B = eigvalkStack_.col(ik)(iv) - eigvalkqStack_.col(ik)(ic);
+            Pi_private += (D_cv * arma::trans(arma::conj(D_cv))) / denom_A;
+            Pi_private += (D_vc * arma::trans(arma::conj(D_vc))) / denom_B;
+        }
+    }
+
+    for (int t = 0; t < max_threads; ++t) {
+        Pi_grid += Pi_grid_local[t];
+    }
+
+    Pi_grid *= static_cast<double>(this->g_s) / static_cast<double>(nk);
+
+    if (gamma_body_only && arma::norm(q) < 1E-7) {
+        for (int iz = 0; iz < Nz; ++iz) {
+            int I = chebIndex(0, iz, Nz);
+            Pi_grid.row(I).zeros();
+            Pi_grid.col(I).zeros();
+        }
+    }
+
+    arma::cx_mat weightedPi = Pi_grid;
+    for (int L = 0; L < Ntot; ++L) {
+        int zl = L % Nz;
+        weightedPi.row(L) *= grid.weights(zl);
+    }
+
+    arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, reciprocalVectors, grid, gamma_body_only);
+    return v_grid * weightedPi;
+}
+
+arma::cx_mat ExcitonTB::compute_chebyshev_DielectricMatrix(const arma::rowvec& q,
+                                                           const arma::mat& reciprocalVectors,
+                                                           const ChebGrid& grid,
+                                                           bool gamma_body_only) {
+    const int nGs = reciprocalVectors.n_rows;
+    const int Nz = grid.Nz;
+    const int Ntot = nGs * Nz;
+
+    arma::cx_mat K_grid = compute_chebyshev_DielectricCorrection(q, reciprocalVectors, grid, gamma_body_only);
+    arma::cx_mat K_op = K_grid;
+
+    for (int J = 0; J < Ntot; ++J) {
+        int jz = J % Nz;
+        K_op.col(J) *= grid.weights(jz);
+    }
+
+    arma::cx_mat epsilon_op(Ntot, Ntot, arma::fill::eye);
+    epsilon_op -= K_op;
+    return epsilon_op;
+}
+
+arma::cx_mat ExcitonTB::compute_chebyshev_ScreenedInteraction(const arma::rowvec& q,
+                                                              const arma::mat& reciprocalVectors,
+                                                              const ChebGrid& grid,
+                                                              bool gamma_body_only) {
+    if (arma::norm(q) < 1E-7) {
+        throw std::runtime_error("q2d_chebyshev: W(q=0) requires Chebyshev W00 regularization, which is not implemented yet.");
+    }
+
+    arma::cx_mat epsilon_op = compute_chebyshev_DielectricMatrix(q, reciprocalVectors, grid, gamma_body_only);
+    arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, reciprocalVectors, grid, gamma_body_only);
+    return arma::solve(epsilon_op, v_grid);
+}
+
 /**
  * Method to compute the (G,G') static 2D polarizability in the BZ mesh.
  * @details Opens 'polarizability_mesh.dat' file and writes in it the values of the polarizability at each point in the BZ mesh
@@ -2027,7 +2599,7 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
         uint basisdim = system->basisdim;
 
         double d = this->d;
-        bool is_d_finite = std::abs(d) > 1E-4;
+        bool is_d_finite = this->screeningMode_ == "q2d_legacy" && std::abs(d) > 1E-4;
         
         std::cout << "Diagonalizing H(k+q) for every point q, for every point k... " << std::flush;
 
@@ -2863,6 +3435,72 @@ void ExcitonTB::compute_2D_DielectricMatrix(std::string kpointsfile){
     std::cout << "Done in " << duration_dielectric_matrix_mesh.count()/1000.0  << " s." << std::endl << std::flush;
 }
 
+void ExcitonTB::compute_chebyshev_DielectricMatrix(std::string kpointsfile) {
+    arma::mat q_points = readQPointsFile(kpointsfile);
+    compute_chebyshev_DielectricMatrix(q_points);
+}
+
+void ExcitonTB::compute_chebyshev_DielectricMatrix(const arma::mat& q_points) {
+    auto start = high_resolution_clock::now();
+
+    if (this->mode == "realspace") {
+        std::cout << "Numerical screening in real space not implemented. Terminating." << std::endl;
+        std::exit(0);
+    }
+
+    if (this->mode != "reciprocalspace") {
+        throw std::runtime_error("Chebyshev q2D screening requires reciprocal-space mode.");
+    }
+
+    setq_points_list(q_points);
+
+    uint Nqpoints = q_points.n_rows;
+    if (Nqpoints == 0) {
+        throw std::runtime_error("q2d_chebyshev: no q points were provided.");
+    }
+
+    std::cout << "q2d_chebyshev: number of requested q-points = " << Nqpoints << std::endl;
+
+    ChebGrid grid = buildChebGrid();
+    arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
+    uint nGs = ReciprocalVectors.n_rows;
+    uint dim = nGs * grid.Nz;
+
+    this->epsilonmatrix_.set_size(dim, dim, Nqpoints);
+    this->epsilonmatrix_.zeros();
+    this->Chimatrix_.reset();
+    this->Invepsilonmatrix_.reset();
+
+    uint nk = this->nk_aux;
+    uint basisdim = system->basisdim;
+    this->eigveckqStack_.set_size(basisdim, basisdim, nk);
+    this->eigvalkqStack_.set_size(basisdim, nk);
+
+    std::cout << "Computing Chebyshev q2D dielectric operator in the specified q points... " << std::flush;
+
+    for (uint iq = 0; iq < Nqpoints; ++iq) {
+        arma::rowvec q = q_points.row(iq);
+
+        #pragma omp parallel for
+        for (uint ik = 0; ik < nk; ++ik) {
+            arma::vec auxEigVal_local(basisdim);
+            arma::cx_mat auxEigvec_local(basisdim, basisdim);
+            arma::rowvec kq = this->kpoints_aux.row(ik) + q;
+            system->solveBands(kq, auxEigVal_local, auxEigvec_local);
+
+            auxEigvec_local = fixGlobalPhase(auxEigvec_local);
+            this->eigvalkqStack_.col(ik) = auxEigVal_local;
+            this->eigveckqStack_.slice(ik) = auxEigvec_local;
+        }
+
+        this->epsilonmatrix_.slice(iq) = compute_chebyshev_DielectricMatrix(q, ReciprocalVectors, grid, false);
+    }
+
+    auto stop = high_resolution_clock::now();
+    auto duration = duration_cast<milliseconds>(stop - start);
+    std::cout << "Done in " << duration.count()/1000.0 << " s." << std::endl << std::flush;
+}
+
 
 /**
  * Method to compute the strictly 2D static polarizability matrix in a set of user specified q points. More useful for isotropic systems.
@@ -3003,7 +3641,11 @@ void ExcitonTB::invertDielectricMatrix(){
 
     if (this->mode_ == "reciprocalspace"){
 
-        uint nGs = this->trunreciprocalLattice_.n_rows;
+        if (this->epsilonmatrix_.n_rows != this->epsilonmatrix_.n_cols) {
+            throw std::runtime_error("epsilonmatrix_ slices must be square");
+        }
+
+        uint dim = this->epsilonmatrix_.n_rows;
         uint Nqtotal = this->epsilonmatrix_.n_slices; // The number of q points can be different from the BZ mesh size
 
         if (Nqtotal < 1) {
@@ -3011,19 +3653,26 @@ void ExcitonTB::invertDielectricMatrix(){
             exit(0);
         }
 
-        arma::cx_mat auxvec(nGs,nGs,arma::fill::eye);
+        arma::cx_mat auxvec(dim, dim, arma::fill::eye);
 
         std::cout << "\nInverting the dielectric matrix... " << std::flush;
 
-        if (this->Invepsilonmatrix_.is_empty()) {
-            this->Invepsilonmatrix_ = arma::cx_cube(nGs,nGs,Nqtotal,arma::fill::zeros);
-        } else {
-            this->Invepsilonmatrix_.reshape(nGs,nGs,Nqtotal);
-        }
+        this->Invepsilonmatrix_.set_size(dim, dim, Nqtotal);
 
         #pragma omp parallel for
         for (uint iq = 0; iq < Nqtotal; iq++){
             this->Invepsilonmatrix_.slice(iq) = arma::solve(this->epsilonmatrix_.slice(iq),auxvec);
+        }
+
+        if (this->screeningMode_ == "q2d_chebyshev") {
+            for (uint iq = 0; iq < Nqtotal; ++iq) {
+                arma::cx_mat residual_matrix = this->epsilonmatrix_.slice(iq) * this->Invepsilonmatrix_.slice(iq) - auxvec;
+                double residual = arma::norm(residual_matrix, "fro") / arma::norm(auxvec, "fro");
+                if (residual > 1E-8) {
+                    std::cout << "\nWarning: q2d_chebyshev inverse residual at q index "
+                              << iq << " is " << residual << std::endl;
+                }
+            }
         }
     }
 
@@ -3107,13 +3756,13 @@ std::complex<double> ExcitonTB::computesingleDielectricFunctionMatrixElement() {
 
         std::complex<double> epsilon =  kroneckerdelta - potential*Chi;
 
-        double d = this->d;
-
-        std::complex<double> epsilon_Q2D =  kroneckerdelta - potential*compute_quasi2D_PolarizabilityMatrixElement(q, g, g2, d);
-
         std::cout << "\nepsilon_2D(q = " << std::setprecision(10) << q(0) << "," << q(1) << "," << q(2) << ") = " << std::setprecision(30) << std::real(epsilon) << " + i" << std::imag(epsilon) << std::endl;
 
-        std::cout << "\nepsilon_Q2D(d = " << d << ") = " << std::setprecision(17) << std::real(epsilon_Q2D) << " + i" << std::imag(epsilon_Q2D) << std::endl;
+        if (this->screeningMode_ == "q2d_legacy") {
+            double d = this->d;
+            std::complex<double> epsilon_Q2D =  kroneckerdelta - potential*compute_quasi2D_PolarizabilityMatrixElement(q, g, g2, d);
+            std::cout << "\nepsilon_Q2D(d = " << d << ") = " << std::setprecision(17) << std::real(epsilon_Q2D) << " + i" << std::imag(epsilon_Q2D) << std::endl;
+        }
     
         return epsilon;
     }  
@@ -3413,6 +4062,76 @@ void ExcitonTB::compute_ScreenedPotential_regularization(bool is_system_isotropi
     std::cout << "W00(q = 0) = " << this->W00_at_0_ << " eV." << std::endl;
 }
 
+void ExcitonTB::compute_chebyshev_ScreenedPotential_regularization()
+{
+    if (this->screeningMode_ != "q2d_chebyshev") {
+        throw std::runtime_error("compute_chebyshev_ScreenedPotential_regularization() requires screening.mode = q2d_chebyshev.");
+    }
+
+    std::cout << "\nComputing q2d_chebyshev regularization for term W00(q = 0)... " << std::flush;
+
+    if (this->percentage_ == 0.0) {
+        this->W00_at_0_ = 0.0;
+        std::cout << "\nchosen percentage = " << this->percentage_ << " " << std::endl;
+        std::cout << "regularization radius q0 = 0 " << std::endl;
+        std::cout << "W00(q = 0) = " << this->W00_at_0_ << " eV " << std::endl;
+        return;
+    }
+
+    arma::mat k_mat_aux = system->kpoints;
+    sortVectors(k_mat_aux);
+    if (k_mat_aux.n_rows < 2) {
+        throw std::runtime_error("q2d_chebyshev regularization requires at least two k points when percentage is nonzero.");
+    }
+    arma::rowvec q0 = this->percentage_ * k_mat_aux.row(1);
+    double q0_norm = arma::norm(q0);
+
+    std::cout << "\nchosen percentage = " << this->percentage_ << " " << std::endl;
+    std::cout << "regularization radius q0 = " << q0_norm << " " << std::endl;
+
+    const ChebGrid& grid = ensureChebGrid();
+    arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
+    uint basisdim = this->system->basisdim;
+    uint nk = this->nk_aux;
+
+    this->eigveckqStack_.set_size(basisdim, basisdim, nk);
+    this->eigvalkqStack_.set_size(basisdim, nk);
+
+    std::cout << "Diagonalizing H(k+q) for every point k... " << std::flush;
+    #pragma omp parallel for
+    for (uint ik = 0; ik < nk; ++ik) {
+        arma::vec auxEigVal_local(basisdim);
+        arma::cx_mat auxEigvec_local(basisdim, basisdim);
+        arma::rowvec kq = this->kpoints_aux.row(ik) + q0;
+        system->solveBands(kq, auxEigVal_local, auxEigvec_local);
+        auxEigvec_local = fixGlobalPhase(auxEigvec_local);
+        this->eigvalkqStack_.col(ik) = auxEigVal_local;
+        this->eigveckqStack_.slice(ik) = auxEigvec_local;
+    }
+
+    arma::cx_mat W_q0 = compute_chebyshev_ScreenedInteraction(q0, ReciprocalVectors, grid, false);
+
+    std::complex<double> weighted_sum = 0.0;
+    double norm = 0.0;
+    for (int iz = 0; iz < grid.Nz; ++iz) {
+        for (int jz = 0; jz < grid.Nz; ++jz) {
+            double weight = grid.weights(iz) * grid.weights(jz);
+            weighted_sum += weight * W_q0(chebIndex(0, iz, grid.Nz), chebIndex(0, jz, grid.Nz));
+            norm += weight;
+        }
+    }
+
+    if (std::abs(norm) < 1E-14) {
+        throw std::runtime_error("q2d_chebyshev regularization: zero Chebyshev quadrature norm.");
+    }
+
+    std::complex<double> Wavg = weighted_sum / norm;
+    // Chebyshev analogue of the existing W00_at_0_ disk regularization used by
+    // the old Coulomb/Keldysh/RPA q=0 BSE path.
+    this->W00_at_0_ = 2.0 * std::real(Wavg);
+    std::cout << "W00(q = 0) = " << this->W00_at_0_ << " eV." << std::endl;
+}
+
 /**
  * Method to initialize the BSE.
  * @details Calls the more general routine which allows
@@ -3444,9 +4163,17 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         basisStates = basis;
     };
 
-    if (((this->potential_ == "rpa" && this->Invepsilonmatrix_.is_zero()) || (this->exchangePotential_ == "rpa" && this->Invepsilonmatrix_.is_zero())) && this->mode == "reciprocalspace"){
-        std::cout << "The Bethe-Salpeter Hamiltonian can not be initialized with the 'rpa' potential if the inverse of the dielectric matrix has not been computed. Terminating." << std::endl;
-        exit(0);
+    if (this->mode == "reciprocalspace" && (this->potential_ == "rpa" || this->exchangePotential_ == "rpa")) {
+        if (this->screeningMode_ == "q2d_chebyshev") {
+            if (this->Invepsilonmatrix_.is_empty() && this->epsilonmatrix_.is_empty()) {
+                std::cout << "The Bethe-Salpeter Hamiltonian can not be initialized with q2d_chebyshev RPA if the dielectric matrix has not been computed. Terminating." << std::endl;
+                exit(0);
+            }
+        }
+        else if (this->Invepsilonmatrix_.is_empty() || this->Invepsilonmatrix_.is_zero()) {
+            std::cout << "The Bethe-Salpeter Hamiltonian can not be initialized with the 'rpa' potential if the inverse of the dielectric matrix has not been computed. Terminating." << std::endl;
+            exit(0);
+        }
     }
 
     uint64_t basisDimBSE = basisStates.n_rows;
@@ -3460,7 +4187,14 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
             std::cout << "The number of G vectors to compute the exciton " << this->nReciprocalVectors << " does not match with the number of G vectors in the reciprocal sublattice " << nGs  << " for the cutoff " << this->Gc_exciton_  << " angstrom^{-1}." << std::endl; 
         }
 
-        this->compute_ScreenedPotential_regularization(this->isotropic);
+        if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_chebyshev") {
+            std::cout << "Using q2d_chebyshev screened interaction in BSE." << std::endl;
+            this->compute_chebyshev_ScreenedPotential_regularization();
+            this->buildChebyshevWStack();
+        }
+        else {
+            this->compute_ScreenedPotential_regularization(this->isotropic);
+        }
     }
     std::cout << "this->nReciprocalVectors: " << this->nReciprocalVectors << std::endl;
     std::cout << "Initializing Bethe-Salpeter matrix... " << std::flush;
@@ -3534,6 +4268,25 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
     }
        
     HBS_ = HBS + HBS.t();
+    if (this->screeningMode_ == "q2d_chebyshev" && this->potential_ == "rpa") {
+        for (arma::uword row = 0; row < HBS_.n_rows; ++row) {
+            for (arma::uword col = 0; col < HBS_.n_cols; ++col) {
+                const std::complex<double> value = HBS_(row, col);
+                if (!std::isfinite(std::real(value)) || !std::isfinite(std::imag(value))) {
+                    throw std::runtime_error("q2d_chebyshev BSE: non-finite Hamiltonian element.");
+                }
+            }
+        }
+
+        const double hbs_norm = arma::norm(HBS_, "fro");
+        if (hbs_norm > 1E-14) {
+            const double hermiticity_residual = arma::norm(HBS_ - HBS_.t(), "fro") / hbs_norm;
+            if (hermiticity_residual > 1E-8) {
+                std::cout << "\nWarning: q2d_chebyshev BSE Hermiticity residual is "
+                          << hermiticity_residual << std::endl;
+            }
+        }
+    }
     std::cout << "Done" << std::endl;
 };
 
@@ -4180,6 +4933,288 @@ void ExcitonTB::writeDielectricMatrix(std::string filename_dielectric) const
     }
 
     fclose(textfile);
+}
+
+void ExcitonTB::writeChebyshevOperatorHeader(std::ofstream& out,
+                                             const std::string& objectName,
+                                             const std::string& representation,
+                                             const std::string& storedMatrixDescription,
+                                             uint nGs,
+                                             int Nz,
+                                             uint dim,
+                                             const arma::mat& reciprocalVectors,
+                                             const ChebGrid& grid) const
+{
+    if (Nz <= 0) {
+        throw std::runtime_error("q2d_chebyshev writer: Chebyshev grid is not initialized.");
+    }
+    if (dim != nGs * static_cast<uint>(Nz)) {
+        throw std::runtime_error("q2d_chebyshev writer: matrix dimension does not match nGs*Nz.");
+    }
+    if (reciprocalVectors.n_rows != nGs || reciprocalVectors.n_cols < 3) {
+        throw std::runtime_error("q2d_chebyshev writer: reciprocal vector table has inconsistent dimensions.");
+    }
+
+    out << std::setprecision(17);
+    out << "# screening.mode = q2d_chebyshev\n";
+    out << "# object = " << objectName << "\n";
+    out << "# representation = " << representation << "\n";
+    out << "# stored_matrix = " << storedMatrixDescription << "\n";
+    out << "# nGs = " << nGs << "\n";
+    out << "# Nz = " << Nz << "\n";
+    out << "# matrix_rows = " << dim << "\n";
+    out << "# matrix_cols = " << dim << "\n";
+    out << "# index_map = iG * Nz + iz\n";
+    out << "# zmin = " << grid.zmin << "\n";
+    out << "# zmax = " << grid.zmax << "\n";
+    out << "# x_nodes =";
+    for (int iz = 0; iz < Nz; ++iz) {
+        out << " " << grid.x_nodes(iz);
+    }
+    out << "\n";
+    out << "# z_nodes_A =";
+    for (int iz = 0; iz < Nz; ++iz) {
+        out << " " << grid.z_nodes(iz);
+    }
+    out << "\n";
+    out << "# weights =";
+    for (int iz = 0; iz < Nz; ++iz) {
+        out << " " << grid.weights(iz);
+    }
+    out << "\n";
+    for (uint iG = 0; iG < nGs; ++iG) {
+        out << "# G_index " << iG << " "
+            << reciprocalVectors(iG, 0) << " "
+            << reciprocalVectors(iG, 1) << " "
+            << reciprocalVectors(iG, 2) << "\n";
+    }
+}
+
+void ExcitonTB::writeChebyshevQBlock(std::ofstream& out,
+                                     uint iq,
+                                     const arma::rowvec& q,
+                                     const arma::cx_mat& matrix) const
+{
+    if (matrix.n_rows != matrix.n_cols) {
+        throw std::runtime_error("q2d_chebyshev writer: q-block matrix must be square.");
+    }
+
+    out << "# q_index = " << iq << "\n";
+    out << "# q = " << q(0) << " " << q(1) << " " << q(2) << "\n";
+
+    for (uint row = 0; row < matrix.n_rows; ++row) {
+        for (uint col = 0; col < matrix.n_cols; ++col) {
+            std::complex<double> value = matrix(row, col);
+            out << real(value) << " " << imag(value);
+            if (col + 1 < matrix.n_cols) {
+                out << " ";
+            }
+        }
+        out << "\n";
+    }
+}
+
+void ExcitonTB::writeChebyshevDielectricOperator(std::string filename) const
+{
+    if (this->screeningMode_ != "q2d_chebyshev") {
+        throw std::runtime_error("writeChebyshevDielectricOperator() requires screening.mode = q2d_chebyshev.");
+    }
+    if (this->epsilonmatrix_.is_empty()) {
+        throw std::runtime_error("Chebyshev dielectric operator was not computed.");
+    }
+
+    std::ofstream out(filename);
+    if (!out.is_open()) {
+        throw std::runtime_error("File for Chebyshev dielectric operator failed to open: " + filename);
+    }
+
+    std::cout << "Writing q2d_chebyshev epsilon operator to file: " << filename << std::endl;
+
+    uint nqs = this->epsilonmatrix_.n_slices;
+    uint nGs = this->trunreciprocalLattice_.n_rows;
+    int Nz = this->chebGrid_.Nz;
+    uint dim = this->epsilonmatrix_.n_rows;
+    arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
+
+    writeChebyshevOperatorHeader(out,
+                                 "epsilon_operator",
+                                 "G,z_collocation_quadrature_weighted_operator",
+                                 "dielectric operator acting on quadrature-weighted collocation vectors",
+                                 nGs, Nz, dim, ReciprocalVectors, this->chebGrid_);
+
+    for (uint iq = 0; iq < nqs; ++iq) {
+        arma::rowvec q = arma::zeros<arma::rowvec>(3);
+        if (this->qpoints_list_.n_rows > iq) {
+            q = this->qpoints_list_.row(iq);
+        }
+
+        arma::cx_mat epsilon_op = this->epsilonmatrix_.slice(iq);
+        if (epsilon_op.n_rows != dim || epsilon_op.n_cols != dim) {
+            throw std::runtime_error("q2d_chebyshev epsilon writer: q-block matrix dimensions do not match nGs*Nz.");
+        }
+        writeChebyshevQBlock(out, iq, q, epsilon_op);
+    }
+}
+
+void ExcitonTB::writeChebyshevInverseDielectricOperator(std::string filename)
+{
+    if (this->screeningMode_ != "q2d_chebyshev") {
+        throw std::runtime_error("writeChebyshevInverseDielectricOperator() requires screening.mode = q2d_chebyshev.");
+    }
+
+    if (this->Invepsilonmatrix_.is_empty()) {
+        this->invertDielectricMatrix();
+    }
+
+    if (this->Invepsilonmatrix_.is_empty()) {
+        throw std::runtime_error("Chebyshev inverse dielectric operator was not computed.");
+    }
+
+    std::ofstream out(filename);
+    if (!out.is_open()) {
+        throw std::runtime_error("File for Chebyshev inverse dielectric operator failed to open: " + filename);
+    }
+
+    std::cout << "Writing q2d_chebyshev inverse epsilon operator to file: " << filename << std::endl;
+
+    uint nqs = this->Invepsilonmatrix_.n_slices;
+    uint nGs = this->trunreciprocalLattice_.n_rows;
+    int Nz = this->chebGrid_.Nz;
+    uint dim = this->Invepsilonmatrix_.n_rows;
+    arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
+
+    writeChebyshevOperatorHeader(out,
+                                 "inverse_epsilon_operator",
+                                 "G,z_collocation_quadrature_weighted_operator",
+                                 "inverse dielectric operator acting on quadrature-weighted collocation vectors",
+                                 nGs, Nz, dim, ReciprocalVectors, this->chebGrid_);
+
+    for (uint iq = 0; iq < nqs; ++iq) {
+        arma::rowvec q = arma::zeros<arma::rowvec>(3);
+        if (this->qpoints_list_.n_rows > iq) {
+            q = this->qpoints_list_.row(iq);
+        }
+
+        arma::cx_mat inverse_epsilon_op = this->Invepsilonmatrix_.slice(iq);
+        if (inverse_epsilon_op.n_rows != dim || inverse_epsilon_op.n_cols != dim) {
+            throw std::runtime_error("q2d_chebyshev inverse epsilon writer: q-block matrix dimensions do not match nGs*Nz.");
+        }
+        writeChebyshevQBlock(out, iq, q, inverse_epsilon_op);
+    }
+}
+
+void ExcitonTB::writeChebyshevScreenedInteraction(std::string filename) const
+{
+    if (this->screeningMode_ != "q2d_chebyshev") {
+        throw std::runtime_error("writeChebyshevScreenedInteraction() requires screening.mode = q2d_chebyshev.");
+    }
+    if (this->epsilonmatrix_.is_empty()) {
+        throw std::runtime_error("Chebyshev dielectric operator was not computed.");
+    }
+
+    std::ofstream out(filename);
+    if (!out.is_open()) {
+        throw std::runtime_error("File for Chebyshev screened interaction failed to open: " + filename);
+    }
+
+    std::cout << "Writing q2d_chebyshev screened interaction W_grid to file: " << filename << std::endl;
+
+    uint nqs = this->epsilonmatrix_.n_slices;
+    uint nGs = this->trunreciprocalLattice_.n_rows;
+    int Nz = this->chebGrid_.Nz;
+    uint dim = this->epsilonmatrix_.n_rows;
+    arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
+
+    writeChebyshevOperatorHeader(out,
+                                 "W_grid",
+                                 "G,z_collocation_grid",
+                                 "screened Coulomb kernel sampled on Chebyshev nodes",
+                                 nGs, Nz, dim, ReciprocalVectors, this->chebGrid_);
+
+    bool has_q0 = false;
+    for (uint iq = 0; iq < nqs; ++iq) {
+        if (this->qpoints_list_.n_rows > iq && arma::norm(this->qpoints_list_.row(iq)) < 1E-7) {
+            has_q0 = true;
+            break;
+        }
+    }
+    if (has_q0) {
+        out << "# warning = W00(q=0) regularization not implemented; singular head block omitted\n";
+    }
+
+    for (uint iq = 0; iq < nqs; ++iq) {
+        arma::rowvec q = arma::zeros<arma::rowvec>(3);
+        if (this->qpoints_list_.n_rows > iq) {
+            q = this->qpoints_list_.row(iq);
+        }
+
+        arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, ReciprocalVectors, this->chebGrid_, false);
+        arma::cx_mat W_grid;
+        if (!this->Invepsilonmatrix_.is_empty() &&
+            this->Invepsilonmatrix_.n_slices == nqs &&
+            this->Invepsilonmatrix_.n_rows == dim &&
+            this->Invepsilonmatrix_.n_cols == dim) {
+            W_grid = this->Invepsilonmatrix_.slice(iq) * v_grid;
+        }
+        else {
+            W_grid = arma::solve(this->epsilonmatrix_.slice(iq), v_grid);
+        }
+
+        if (arma::norm(q) < 1E-7) {
+            for (int iz = 0; iz < Nz; ++iz) {
+                for (int jz = 0; jz < Nz; ++jz) {
+                    W_grid(chebIndex(0, iz, Nz), chebIndex(0, jz, Nz)) = 0.0;
+                }
+            }
+        }
+
+        if (W_grid.n_rows != dim || W_grid.n_cols != dim) {
+            throw std::runtime_error("q2d_chebyshev W writer: q-block matrix dimensions do not match nGs*Nz.");
+        }
+        writeChebyshevQBlock(out, iq, q, W_grid);
+    }
+}
+
+void ExcitonTB::writeChebyshevBareInteraction(std::string filename) const
+{
+    if (this->screeningMode_ != "q2d_chebyshev") {
+        throw std::runtime_error("writeChebyshevBareInteraction() requires screening.mode = q2d_chebyshev.");
+    }
+    if (this->epsilonmatrix_.is_empty()) {
+        throw std::runtime_error("Chebyshev dielectric operator was not computed.");
+    }
+
+    std::ofstream out(filename);
+    if (!out.is_open()) {
+        throw std::runtime_error("File for Chebyshev bare interaction failed to open: " + filename);
+    }
+
+    std::cout << "Writing q2d_chebyshev bare interaction v_grid to file: " << filename << std::endl;
+
+    uint nqs = this->epsilonmatrix_.n_slices;
+    uint nGs = this->trunreciprocalLattice_.n_rows;
+    int Nz = this->chebGrid_.Nz;
+    uint dim = this->epsilonmatrix_.n_rows;
+    arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
+
+    writeChebyshevOperatorHeader(out,
+                                 "v_grid",
+                                 "G,z_collocation_grid",
+                                 "bare Coulomb kernel sampled on Chebyshev nodes",
+                                 nGs, Nz, dim, ReciprocalVectors, this->chebGrid_);
+
+    for (uint iq = 0; iq < nqs; ++iq) {
+        arma::rowvec q = arma::zeros<arma::rowvec>(3);
+        if (this->qpoints_list_.n_rows > iq) {
+            q = this->qpoints_list_.row(iq);
+        }
+
+        arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, ReciprocalVectors, this->chebGrid_, false);
+        if (v_grid.n_rows != dim || v_grid.n_cols != dim) {
+            throw std::runtime_error("q2d_chebyshev v writer: q-block matrix dimensions do not match nGs*Nz.");
+        }
+        writeChebyshevQBlock(out, iq, q, v_grid);
+    }
 }
 
 /* Method to print information of the polarizability matrix into a file.

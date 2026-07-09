@@ -59,13 +59,20 @@ int main(int argc, char* argv[]){
     exciton.brillouinZoneMesh(exciton.ncell);
     exciton.initializeHamiltonian();    
 
-    exciton.compute_2D_DielectricMatrix(q_points_file);
-
     size_t lastindex = q_points_file.find_last_of("."); 
     std::string rawname = q_points_file.substr(0, lastindex); 
 
-    exciton.invertDielectricMatrix();    
+    if (screeningConfig->screeningInfo.screeningMode == "q2d_chebyshev") {
+        exciton.compute_chebyshev_DielectricMatrix(q_points_file);
+        exciton.invertDielectricMatrix();
+        exciton.writeChebyshevInverseDielectricOperator(rawname + "_q2d_cheb_invepsilon.dat");
+        exciton.writeChebyshevScreenedInteraction(rawname + "_q2d_cheb_W.dat");
+        exciton.writeChebyshevBareInteraction(rawname + "_q2d_cheb_v.dat");
+        return 0;
+    }
 
+    exciton.compute_2D_DielectricMatrix(q_points_file);
+    exciton.invertDielectricMatrix();
     exciton.writeInverseDielectricMatrix(rawname + "_invepsilon.dat");
 
     return 0;

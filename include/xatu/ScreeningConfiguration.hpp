@@ -1,5 +1,6 @@
 #pragma once
 #include <armadillo>
+#include <limits>
 #include "xatu/ConfigurationBase.hpp"
 
 namespace xatu {
@@ -45,6 +46,15 @@ class ScreeningConfiguration : public ConfigurationBase{
         double d = 0.0;
         // Is system isotropic
         bool isotropic = false;
+        // Screening model: strict 2D, legacy averaged Q2D, or Chebyshev Q2D
+        std::string screeningMode = "2d";
+        // Chebyshev collocation order for q2d_chebyshev
+        int cheb_order = 0;
+        // Optional Chebyshev interval bounds
+        double cheb_zmin = std::numeric_limits<double>::quiet_NaN();
+        double cheb_zmax = std::numeric_limits<double>::quiet_NaN();
+        // Margin used when Chebyshev interval bounds are inferred
+        double cheb_margin = 1.0;
     };
 
     public:

@@ -2,6 +2,7 @@
 #include <complex>
 #include <omp.h>
 #include <stdlib.h>
+#include <string>
 #include "xatu/SystemTB.hpp"
 #include "xatu/Exciton.hpp"
 #include "xatu/ExcitonConfiguration.hpp"
@@ -28,6 +29,23 @@ namespace xatu {
 // Define pointer to potential function type (f: R -> R) within those in ExcitonTB
 typedef double (ExcitonTB::*potptr)(arma::rowvec);
 class ResultTB;
+
+struct ChebGrid {
+    int Nz = 0;
+    double zmin = 0.0;
+    double zmax = 0.0;
+    arma::vec x_nodes;
+    arma::vec z_nodes;
+    arma::vec weights;
+    arma::mat C;
+    arma::mat Cinv;
+    arma::mat atomChebEval;
+    arma::mat atomDelta;
+};
+
+inline int chebIndex(int iG, int iz, int Nz) {
+    return iG * Nz + iz;
+}
 
 class ExcitonTB : public Exciton<SystemTB> {
 
@@ -61,6 +79,14 @@ class ExcitonTB : public Exciton<SystemTB> {
         double Gcutoff_ = 3.0;
         int Nqpoints = 1;   // Number of q points to compute the dielectric function at        
         double d_ = 0.0; // Effective thickness of the 2D system
+        std::string screeningMode_ = "2d";
+        int cheb_order_ = 0;
+        double cheb_zmin_ = 0.0;
+        double cheb_zmax_ = 0.0;
+        double cheb_margin_ = 1.0;
+        bool cheb_zmin_set_ = false;
+        bool cheb_zmax_set_ = false;
+        ChebGrid chebGrid_;
         uint ncell_aux_ = 10; // Number of unit cells used to compute the dielectric function
         uint nk_aux_ = ncell_aux_*ncell_aux_; // Number of k points used to compute the dielectric function
         uint g_s_ = 1; // Spin degeneracy
@@ -75,6 +101,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_cube Chimatrix_;
         arma::cx_cube epsilonmatrix_;
         arma::cx_cube Invepsilonmatrix_;
+        std::vector<arma::cx_mat> chebWStack_;
+        bool chebWStackReady_ = false;
 
         double percentage_ = 0; // Percentage of norm of k0, where k0 is the k point in the BZ mesh closer to the origin, for regularization
         double W00_at_0_ = 0.0;
@@ -237,6 +265,21 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> compute_2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const double);        
         std::complex<double> compute_2D_DielectricMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&);
         std::complex<double> compute_quasi2D_DielectricMatrixElement(const arma::rowvec &G, const arma::rowvec &G2, const arma::rowvec &q, const double);
+        ChebGrid buildChebGrid();
+        void validateChebGrid(const ChebGrid&) const;
+        arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
+        arma::cx_mat compute_chebyshev_CoulombMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool) const;
+        arma::cx_mat compute_chebyshev_DielectricCorrection(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
+        arma::cx_mat compute_chebyshev_DielectricMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
+        arma::cx_mat compute_chebyshev_ScreenedInteraction(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
+        const ChebGrid& ensureChebGrid();
+        void buildChebyshevWStack();
+        int findScreeningQIndex(const arma::rowvec&) const;
+        std::complex<double> chebyshevRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int);
+        void compute_chebyshev_ScreenedPotential_regularization();
+        arma::mat readQPointsFile(std::string) const;
+        void writeChebyshevOperatorHeader(std::ofstream&, const std::string&, const std::string&, const std::string&, uint, int, uint, const arma::mat&, const ChebGrid&) const;
+        void writeChebyshevQBlock(std::ofstream&, uint, const arma::rowvec&, const arma::cx_mat&) const;
 
         public:
         // Static dielectric function, BSE initialization and energies
@@ -248,6 +291,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         void PolarizabilityMesh();
         void compute_2D_DielectricMatrix();
         void compute_2D_DielectricMatrix(std::string);
+        void compute_chebyshev_DielectricMatrix(std::string);
+        void compute_chebyshev_DielectricMatrix(const arma::mat&);
         void augment_2D_DielectricMatrix(double);
         void compute_ScreenedPotential_regularization(bool);
         void compute_2D_PolarizabilityMatrix(std::string);
@@ -280,6 +325,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         void writeInverseDielectricMatrix(std::string); // if the user did not compute the inverse dielectric matrix, then the method tries to do it
         // Write dielectric matrix in a file
         void writeDielectricMatrix(std::string) const;
+        void writeChebyshevDielectricOperator(std::string) const;
+        void writeChebyshevInverseDielectricOperator(std::string);
+        void writeChebyshevScreenedInteraction(std::string) const;
+        void writeChebyshevBareInteraction(std::string) const;
 
         // Verifies if potential chosen is 'rpa' and if a screening file was not provided
         void verifypotential();

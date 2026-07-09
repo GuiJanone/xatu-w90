@@ -167,30 +167,79 @@ int main(int argc, char* argv[]){
     // If screening flag is present, computes the static dielectric function first
     if(screeningArg.isSet()){
 
-        if (screeningConfig->screeningInfo.function == "dielectric") {
-            
-            std::complex<double> epsilon = bulkExciton.computesingleDielectricFunctionMatrixElement();            
-            
-            return 0;
-        } else if (screeningConfig->screeningInfo.function == "polarizability") {
+        const std::string screeningMode = screeningConfig->screeningInfo.screeningMode;
+        const std::string screeningFunction = screeningConfig->screeningInfo.function;
+        std::string output = excitonConfig->excitonInfo.label;
 
-            if (bulkExciton.mode == "reciprocalspace")
-            {
-                bulkExciton.writeBZtofile();
+        if (screeningMode == "2d") {
+            if (screeningFunction == "polarizability") {
+                if (bulkExciton.mode == "reciprocalspace")
+                {
+                    bulkExciton.writeBZtofile();
+                }
+
+                bulkExciton.PolarizabilityMesh();
+
+                return 0;
+            }
+            else if (screeningFunction == "dielectric") {
+                bulkExciton.computesingleDielectricFunctionMatrixElement();
+
+                return 0;
+            }
+            else if (screeningFunction == "inversedielectric") {
+                std::cout << "Proceeding with computation of the inverse of a dielectric matrix...\n" << std::endl;
+
+                bulkExciton.computesingleInverseDielectricMatrix(output);
+
+                return 0;
+            }
+        }
+        else if (screeningMode == "q2d_legacy") {
+            if (screeningFunction == "dielectric") {
+                bulkExciton.computesingleDielectricFunctionMatrixElement();
+
+                return 0;
+            }
+            else if (screeningFunction == "inversedielectric") {
+                std::cout << "Proceeding with computation of the inverse of a dielectric matrix...\n" << std::endl;
+
+                bulkExciton.computesingleInverseDielectricMatrix(output);
+
+                return 0;
+            }
+            else if (screeningFunction == "polarizability") {
+                throw std::invalid_argument("function = polarizability is not supported for screening.mode = q2d_legacy in standalone screening output.");
+            }
+        }
+        else if (screeningMode == "q2d_chebyshev") {
+            arma::mat q_points(1, 3, arma::fill::zeros);
+            q_points.row(0) = screeningConfig->screeningInfo.q;
+
+            if (screeningFunction == "dielectric") {
+                bulkExciton.compute_chebyshev_DielectricMatrix(q_points);
+                bulkExciton.writeChebyshevDielectricOperator(output + "_q2d_cheb_epsilon.dat");
+                bulkExciton.writeChebyshevScreenedInteraction(output + "_q2d_cheb_W.dat");
+                bulkExciton.writeChebyshevBareInteraction(output + "_q2d_cheb_v.dat");
+            }
+            else if (screeningFunction == "inversedielectric") {
+                bulkExciton.compute_chebyshev_DielectricMatrix(q_points);
+                bulkExciton.invertDielectricMatrix();
+                bulkExciton.writeChebyshevInverseDielectricOperator(output + "_q2d_cheb_invepsilon.dat");
+                bulkExciton.writeChebyshevScreenedInteraction(output + "_q2d_cheb_W.dat");
+                bulkExciton.writeChebyshevBareInteraction(output + "_q2d_cheb_v.dat");
+            }
+            else {
+                throw std::invalid_argument("screening.mode = q2d_chebyshev supports only function = dielectric or inversedielectric in this pass.");
             }
 
-            bulkExciton.PolarizabilityMesh();
-
             return 0;
+        }
+        else {
+            throw std::invalid_argument("screening.mode not recognized.");
+        }
 
-        } else if (screeningConfig->screeningInfo.function == "inversedielectric") {
-            std::cout << "Proceeding with computation of the inverse of a dielectric matrix...\n" << std::endl;
-
-            bulkExciton.computesingleInverseDielectricMatrix(excitonConfig->excitonInfo.label);
-
-            return 0;
-
-        } else if (screeningConfig->screeningInfo.function == "exciton"){
+        if (screeningFunction == "exciton"){
             
             std::cout << "Proceeding with computation of the permittivity matrix..." << std::endl;
 
@@ -208,7 +257,7 @@ int main(int argc, char* argv[]){
             bulkExciton.writeInverseDielectricMatrix(filename_dielectric + "_invepsilon.dat");
 
         } else {
-            std::cout << "\nThe value '" + screeningConfig->screeningInfo.function + "' assigned to 'function' not recognized. Terminating program.\n" << std::endl;
+            std::cout << "\nThe value '" + screeningFunction + "' assigned to 'function' not recognized. Terminating program.\n" << std::endl;
             return 0;
         }
     }
