@@ -1,10 +1,26 @@
-build/
-bin/
-libxatu.a
-main/
-test/bin
-docs/
+# Build products (source files and build definitions stay visible).
+/build/
+/bin/
+/libxatu.a
+/test/bin/
+
+# Generated Doxygen output; keep documentation sources visible.
+/docs/html/
+/docs/latex/
+/html/
+/latex/
+
+# Python bytecode.
+__pycache__/
+*.py[cod]
+
+# Existing local run outputs, retained on disk and in the pre-cleanup backup.
+# Do not ignore all *.dat files: scientific inputs and fixtures use them too.
+/broken_2d_output.log
+/test/polarizability_convergence.dat
+
+# Editor and OS metadata.
+.DS_Store
 .DS_store
 .vs/
 .vscode/
-Makefile

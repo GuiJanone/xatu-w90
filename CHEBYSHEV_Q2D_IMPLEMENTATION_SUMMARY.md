@@ -1,4 +1,13 @@
-# Current Chebyshev Q2D Dielectric Implementation Summary
+# Historical Chebyshev Q2D Dielectric Implementation Summary
+
+> **Historical development notes, preserved on 2026-08-28.** The text below
+> describes an earlier implementation and contains outdated paths, mode lists,
+> cache names, and Gamma-point behavior. It is not a specification or proof of
+> correctness for the current checkout. In particular, current code accepts
+> `q2d_averaged` and contains a scalar BSE head regularization rather than the
+> cached head block described below. See [DEVELOPMENT.md](DEVELOPMENT.md) and
+> inspect the current source before relying on these notes. The original body
+> is retained for provenance.
 
 Note: in the current `/home/visitor/Projects/xatu/xatu-pedro` checkout there are no `q2d_chebyshev` symbols. This summary describes the implementation inspected in the sibling tree `/home/visitor/Projects/xatu/xatu-cheby`.
 
@@ -416,4 +425,3 @@ inverse dielectric slices in invertDielectricMatrix
 ```
 
 The q-point loop itself remains serial, which keeps q-resolved diagnostics and file output straightforward.
-

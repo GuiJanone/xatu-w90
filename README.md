@@ -1,5 +1,11 @@
 # Xatu
 
+> **Local Chebyshev development repository (`xatu-cheby`).** This checkout
+> preserves Pedro's Xatu history and adds experimental full quasi-2D screening.
+> See [DEVELOPMENT.md](DEVELOPMENT.md) for the reference baseline, local workflow,
+> backup, and outstanding validation work. The upstream README follows below;
+> its badges and results do not establish validation of this Chebyshev branch.
+
 <div align=center>
 
 ![GitHub release (with filter)](https://img.shields.io/github/v/release/Peteracn96/xatu)
