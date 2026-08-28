@@ -46,7 +46,7 @@ class ScreeningConfiguration : public ConfigurationBase{
         double d = 0.0;
         // Is system isotropic
         bool isotropic = false;
-        // Screening model: strict 2D, legacy averaged Q2D, or Chebyshev Q2D
+        // Screening model: strict 2D, averaged Q2D, or Chebyshev Q2D
         std::string screeningMode = "2d";
         // Chebyshev collocation order for q2d_chebyshev
         int cheb_order = 0;

@@ -57,23 +57,61 @@ int main(int argc, char* argv[]){
 
 
     exciton.brillouinZoneMesh(exciton.ncell);
-    exciton.initializeHamiltonian();    
+    exciton.initializeHamiltonian();
+    exciton.printScreeningSummary();
 
     size_t lastindex = q_points_file.find_last_of("."); 
     std::string rawname = q_points_file.substr(0, lastindex); 
 
-    if (screeningConfig->screeningInfo.screeningMode == "q2d_chebyshev") {
-        exciton.compute_chebyshev_DielectricMatrix(q_points_file);
-        exciton.invertDielectricMatrix();
-        exciton.writeChebyshevInverseDielectricOperator(rawname + "_q2d_cheb_invepsilon.dat");
-        exciton.writeChebyshevScreenedInteraction(rawname + "_q2d_cheb_W.dat");
-        exciton.writeChebyshevBareInteraction(rawname + "_q2d_cheb_v.dat");
+    const std::string screeningMode = screeningConfig->screeningInfo.screeningMode;
+    const std::string screeningFunction = screeningConfig->screeningInfo.function;
+
+    if (screeningFunction == "dielectric") {
+        if (screeningMode == "2d" || screeningMode == "q2d_legacy") {
+            exciton.compute_2D_DielectricMatrix(q_points_file);
+            exciton.writeDielectricMatrix(rawname + "_epsilon.dat");
+            return 0;
+        }
+        if (screeningMode == "q2d_averaged") {
+            exciton.compute_chebyshev_AveragedDielectricMatrix(q_points_file);
+            exciton.writeDielectricMatrix(rawname + "_epsilon.dat");
+            return 0;
+        }
+        if (screeningMode == "q2d_chebyshev") {
+            exciton.compute_chebyshev_DielectricOperator(q_points_file);
+            exciton.writeChebyshevDielectricOperator(rawname + "_q2d_cheb_epsilon.dat");
+            return 0;
+        }
+    }
+
+    if (screeningFunction == "inversedielectric") {
+        if (screeningMode == "2d" || screeningMode == "q2d_legacy") {
+            exciton.compute_2D_DielectricMatrix(q_points_file);
+            exciton.invertDielectricMatrix();
+            exciton.writeInverseDielectricMatrix(rawname + "_invepsilon.dat");
+            return 0;
+        }
+        if (screeningMode == "q2d_averaged") {
+            exciton.compute_chebyshev_AveragedDielectricMatrix(q_points_file);
+            exciton.invertDielectricMatrix();
+            exciton.writeInverseDielectricMatrix(rawname + "_invepsilon.dat");
+            return 0;
+        }
+        if (screeningMode == "q2d_chebyshev") {
+            exciton.compute_chebyshev_DielectricOperator(q_points_file);
+            exciton.invertDielectricMatrix();
+            exciton.writeChebyshevInverseDielectricOperator(rawname + "_q2d_cheb_invepsilon.dat");
+            return 0;
+        }
+    }
+
+    if (screeningFunction == "polarizability" && (screeningMode == "2d" || screeningMode == "q2d_legacy")) {
+        exciton.compute_2D_DielectricMatrix(q_points_file);
+        exciton.writePolarizabilityMatrix(rawname + "_polarizability.dat");
         return 0;
     }
 
-    exciton.compute_2D_DielectricMatrix(q_points_file);
-    exciton.invertDielectricMatrix();
-    exciton.writeInverseDielectricMatrix(rawname + "_invepsilon.dat");
+    throw std::invalid_argument("Unsupported screening function/mode combination.");
 
     return 0;
 }

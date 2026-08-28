@@ -135,14 +135,17 @@ void ScreeningConfiguration::checkContentCoherence(){
     if(screeningInfo.d < 0){
         throw std::invalid_argument("The thickness of the material must not be negative.");
     }
-    if(screeningInfo.screeningMode != "2d" && screeningInfo.screeningMode != "q2d_legacy" && screeningInfo.screeningMode != "q2d_chebyshev"){
-        throw std::logic_error("'screening.mode' must be '2d', 'q2d_legacy' or 'q2d_chebyshev'");
+    if(screeningInfo.screeningMode != "2d" && screeningInfo.screeningMode != "q2d_legacy" && screeningInfo.screeningMode != "q2d_averaged" && screeningInfo.screeningMode != "q2d_chebyshev"){
+        throw std::logic_error("'screening.mode' must be '2d', 'q2d_legacy', 'q2d_averaged' or 'q2d_chebyshev'");
+    }
+    if(screeningInfo.screeningMode == "q2d_legacy" && screeningInfo.d <= 0){
+        throw std::invalid_argument("'thickness' must be positive when screening.mode = q2d_legacy.");
     }
     if(screeningInfo.cheb_margin <= 0){
         throw std::invalid_argument("'cheb.margin' must be positive.");
     }
-    if(screeningInfo.screeningMode == "q2d_chebyshev" && screeningInfo.cheb_order <= 0){
-        throw std::invalid_argument("'cheb.order' must be positive when screening.mode = q2d_chebyshev.");
+    if((screeningInfo.screeningMode == "q2d_averaged" || screeningInfo.screeningMode == "q2d_chebyshev") && screeningInfo.cheb_order <= 0){
+        throw std::invalid_argument("'cheb.order' must be positive when screening.mode = q2d_averaged or q2d_chebyshev.");
     }
 };
 

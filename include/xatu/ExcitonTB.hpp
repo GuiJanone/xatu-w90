@@ -270,11 +270,13 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
         arma::cx_mat compute_chebyshev_CoulombMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool) const;
         arma::cx_mat compute_chebyshev_DielectricCorrection(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
+        // Mixed z-resolved collocation operator, not the averaged symmetric Q2D dielectric matrix.
         arma::cx_mat compute_chebyshev_DielectricMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
         arma::cx_mat compute_chebyshev_ScreenedInteraction(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
         const ChebGrid& ensureChebGrid();
+        void ensureChebyshevScreeningKStates();
         void buildChebyshevWStack();
-        int findScreeningQIndex(const arma::rowvec&) const;
+        void invalidateChebyshevWCache();
         std::complex<double> chebyshevRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int);
         void compute_chebyshev_ScreenedPotential_regularization();
         arma::mat readQPointsFile(std::string) const;
@@ -291,6 +293,11 @@ class ExcitonTB : public Exciton<SystemTB> {
         void PolarizabilityMesh();
         void compute_2D_DielectricMatrix();
         void compute_2D_DielectricMatrix(std::string);
+        void compute_2D_DielectricMatrix(const arma::mat&);
+        void compute_chebyshev_DielectricOperator(std::string);
+        void compute_chebyshev_DielectricOperator(const arma::mat&);
+        void compute_chebyshev_AveragedDielectricMatrix(std::string);
+        void compute_chebyshev_AveragedDielectricMatrix(const arma::mat&);
         void compute_chebyshev_DielectricMatrix(std::string);
         void compute_chebyshev_DielectricMatrix(const arma::mat&);
         void augment_2D_DielectricMatrix(double);
@@ -329,6 +336,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         void writeChebyshevInverseDielectricOperator(std::string);
         void writeChebyshevScreenedInteraction(std::string) const;
         void writeChebyshevBareInteraction(std::string) const;
+        void printScreeningSummary();
+        void printLoadedScreeningSummary() const;
 
         // Verifies if potential chosen is 'rpa' and if a screening file was not provided
         void verifypotential();

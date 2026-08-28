@@ -109,12 +109,12 @@ void ConfigurationBase::extractRawContent(){
         else{
             content.push_back(standarizeLine(line));
         }
-        // If EOF append lastly parsed content        
-        if (m_file.eof()) {
-            contents[arg] = content;
-        }
     }
-    
+
+    if (!arg.empty()) {
+        contents[arg] = content;
+    }
+
     restartFileStream();
 }
 

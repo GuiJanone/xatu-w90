@@ -56,6 +56,7 @@ int main(int argc, char* argv[]){
     exciton.initializeHamiltonian();
 
     exciton.printInformation();
+    exciton.printScreeningSummary();
 
     exciton.readInverseDielectricMatrix(inv_epsilon_file);
        
