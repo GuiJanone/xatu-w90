@@ -12,6 +12,7 @@ class Wannier90Configuration : public SystemConfiguration {
         arma::mat Rn, lattice, bravaisVectors;             // Real-space lattice vectors (3x3)
         arma::imat iRn;                                      // index of neighbors
         arma::cx_dcube fockMatrices;               // Hamiltonian cube (nFock, ndim, ndim)
+        arma::cx_dcube overlapMatrices;            // Optional overlap cube, appended after Rhop
         arma::field<arma::cx_cube> Rhop;         // Orbital localization cube (3, nFock, ndim, ndim)
         arma::mat motif, bravaisLattice;        // Diagonal elements for motif localization
         arma::irowvec Degen;                     // Degeneracies for the states

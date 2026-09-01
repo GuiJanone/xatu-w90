@@ -28,6 +28,14 @@ namespace xatu {
     void Wannier90Configuration::parseContent(int electronNum) {
         filling = electronNum;
         std::string line;
+        auto readNextNonEmptyLine = [this](std::string& nextLine) {
+            while (std::getline(m_file, nextLine)) {
+                if (nextLine.find_first_not_of(" \t\r\n") != std::string::npos) {
+                    return true;
+                }
+            }
+            return false;
+        };
         std::getline(m_file, line);  // Skip header line (assuming there's a header to skip)
         // if (!fileStream.is_open()) {
         //     throw std::runtime_error("Failed to open file: " + file);
@@ -170,26 +178,87 @@ namespace xatu {
         // Parse orbital localization data (Rhop) - diagonal is motif
         for (int i = 0; i < nFock; i++) {
 
-            std::getline(m_file, line);  // Skip iRn line for Rhop
+            if (!readNextNonEmptyLine(line)) {
+                throw std::runtime_error("Error reading position matrix R header: unexpected end of file.");
+            }
+            std::istringstream positionHeader(line);
+            int r1, r2, r3;
+            if (!(positionHeader >> r1 >> r2 >> r3)) {
+                throw std::runtime_error("Error reading position matrix R header.");
+            }
+            if (r1 != iRn(i, 0) || r2 != iRn(i, 1) || r3 != iRn(i, 2)) {
+                throw std::runtime_error("Position matrix R-vector ordering does not match the Hamiltonian.");
+            }
             iss.clear();
 
             for (int j = 0; j < mSize; j++) {
                 for (int k = 0; k < mSize; k++) {
-                    std::getline(m_file, line); 
+                    if (!std::getline(m_file, line)) {
+                        throw std::runtime_error("Error reading position matrix: unexpected end of file.");
+                    }
                     iss.str(line);
 
                     int ii, jj;
                     double a1, a1j, a2, a2j, a3, a3j;
-                    iss >> ii >> jj >> a1 >> a1j >> a2 >> a2j >> a3 >> a3j;
+                    if (!(iss >> ii >> jj >> a1 >> a1j >> a2 >> a2j >> a3 >> a3j)) {
+                        throw std::runtime_error("Malformed position matrix element.");
+                    }
+                    if (ii < 1 || ii > mSize || jj < 1 || jj > mSize) {
+                        throw std::runtime_error("Position matrix orbital index is out of range.");
+                    }
 
                     Rhop(i)(ii-1, jj-1, 0) = std::complex<double>(a1, a1j);
                     Rhop(i)(ii-1, jj-1, 1) = std::complex<double>(a2, a2j);
                     Rhop(i)(ii-1, jj-1, 2) = std::complex<double>(a3, a3j);
-                    iss.clear(); 
+                    iss.clear();
                 }
             }
+        }
 
-            std::getline(m_file, line);
+        //----------------------OPTIONAL OVERLAP-----------------------------//
+        // Standard Wannier90 tb.dat files end after Rhop. crystal2wannier
+        // optionally appends nFock scalar blocks using the Hamiltonian block
+        // convention: R1 R2 R3, then i j real imag for every dense element.
+        if (readNextNonEmptyLine(line)) {
+            overlapMatrices = arma::cx_dcube(mSize, mSize, nFock, arma::fill::zeros);
+            for (int i = 0; i < nFock; i++) {
+                if (i > 0 && !readNextNonEmptyLine(line)) {
+                    throw std::runtime_error("Incomplete overlap section: missing R block.");
+                }
+
+                std::istringstream overlapHeader(line);
+                int r1, r2, r3;
+                if (!(overlapHeader >> r1 >> r2 >> r3)) {
+                    throw std::runtime_error("Malformed overlap matrix R header.");
+                }
+                if (r1 != iRn(i, 0) || r2 != iRn(i, 1) || r3 != iRn(i, 2)) {
+                    throw std::runtime_error("Overlap matrix R-vector ordering does not match the Hamiltonian.");
+                }
+
+                for (int j = 0; j < mSize; j++) {
+                    for (int k = 0; k < mSize; k++) {
+                        if (!std::getline(m_file, line)) {
+                            throw std::runtime_error("Incomplete overlap matrix block.");
+                        }
+                        std::istringstream overlapElement(line);
+                        int ii, jj;
+                        double realPart, imaginaryPart;
+                        if (!(overlapElement >> ii >> jj >> realPart >> imaginaryPart)) {
+                            throw std::runtime_error("Malformed overlap matrix element.");
+                        }
+                        if (ii < 1 || ii > mSize || jj < 1 || jj > mSize) {
+                            throw std::runtime_error("Overlap matrix orbital index is out of range.");
+                        }
+                        overlapMatrices(ii - 1, jj - 1, i) =
+                            std::complex<double>(realPart, imaginaryPart);
+                    }
+                }
+                overlapMatrices.slice(i) /= Degen(i);
+            }
+
+            if (readNextNonEmptyLine(line)) {
+                throw std::runtime_error("Unexpected content after the overlap matrix section.");
+            }
         }
 
 
@@ -231,6 +300,7 @@ namespace xatu {
         systemInfo.bravaisVectors   = bravaisVectors;    // Store bravais nieghbors vectors
         systemInfo.motif            = motif;             // Store motif localization data
         systemInfo.hamiltonian      = fockMatrices;      // Store Hamiltonian
+        systemInfo.overlap          = overlapMatrices;   // Store optional non-orthogonal overlap
         systemInfo.Rhop             = Rhop;
 
         arma::urowvec norbitals = arma::zeros<arma::urowvec>(mSize);

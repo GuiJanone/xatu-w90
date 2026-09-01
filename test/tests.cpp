@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <iostream>
 #include <armadillo>
+#include <cstdio>
+#include <fstream>
 #include <stdlib.h>
 #include <string>
 #include <vector>
@@ -204,6 +206,7 @@ TEST(FileParsing, W90fileParsing){
     EXPECT_EQ(config.filling, expectedFilling);
     EXPECT_EQ(config.mSize, expectedmSize);
     EXPECT_EQ(config.nFock, expectednFock);
+    EXPECT_TRUE(config.systemInfo.overlap.is_empty());
 
     for(uint i = 0; i < config.systemInfo.bravaisLattice.n_rows; i++){
         double hash = xatu::array2hash(config.systemInfo.bravaisLattice.row(i));
@@ -235,6 +238,47 @@ TEST(FileParsing, W90fileParsing){
             hashIndex++;
         }
     }
+}
+
+TEST(FileParsing, W90ExtendedOverlapParsing){
+    const std::string modelFile = "wannier_overlap_parser_test_tb.dat";
+    {
+        std::ofstream output(modelFile);
+        output << "extended test tb.dat\n"
+               << "1 0 0\n0 1 0\n0 0 1\n"
+               << "2\n1\n1\n\n"
+               << "0 0 0\n"
+               << "1 1 1.0 0.0\n1 2 0.2 -0.1\n"
+               << "2 1 0.2 0.1\n2 2 2.0 0.0\n\n"
+               << "0 0 0\n"
+               << "1 1 0.1 0.0 0.2 0.0 0.3 0.0\n"
+               << "1 2 0.0 0.0 0.0 0.0 0.0 0.0\n"
+               << "2 1 0.0 0.0 0.0 0.0 0.0 0.0\n"
+               << "2 2 0.4 0.0 0.5 0.0 0.6 0.0\n\n"
+               << "0 0 0\n"
+               << "1 1 1.0 0.0\n1 2 0.125 -0.25\n"
+               << "2 1 0.125 0.25\n2 2 1.5 0.0\n";
+    }
+
+    xatu::Wannier90Configuration config(modelFile, 1);
+    std::remove(modelFile.c_str());
+
+    ASSERT_EQ(config.systemInfo.overlap.n_rows, 2u);
+    ASSERT_EQ(config.systemInfo.overlap.n_cols, 2u);
+    ASSERT_EQ(config.systemInfo.overlap.n_slices, 1u);
+    EXPECT_DOUBLE_EQ(std::real(config.systemInfo.overlap(0, 0, 0)), 1.0);
+    EXPECT_DOUBLE_EQ(std::real(config.systemInfo.overlap(0, 1, 0)), 0.125);
+    EXPECT_DOUBLE_EQ(std::imag(config.systemInfo.overlap(0, 1, 0)), -0.25);
+    EXPECT_DOUBLE_EQ(std::real(config.systemInfo.overlap(1, 1, 0)), 1.5);
+
+    xatu::SystemTB system(config);
+    const arma::rowvec gamma(3, arma::fill::zeros);
+    const arma::cx_mat reciprocalOverlap = system.overlap(gamma);
+    EXPECT_FALSE(system.isTriangular);
+    EXPECT_NEAR(std::real(reciprocalOverlap(0, 0)), 1.0, 1E-14);
+    EXPECT_NEAR(std::real(reciprocalOverlap(0, 1)), 0.125, 1E-14);
+    EXPECT_NEAR(std::imag(reciprocalOverlap(0, 1)), -0.25, 1E-14);
+    EXPECT_NEAR(arma::norm(reciprocalOverlap - reciprocalOverlap.t(), "fro"), 0.0, 1E-14);
 }
 
 TEST(FileParsing, ExcitonfileParsing){
