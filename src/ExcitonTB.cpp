@@ -139,6 +139,7 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     this->exchangePotential_ = cfg.excitonInfo.exchangePotential;
 
     this->percentage_ = percentage;
+    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
 
     if (cfg.excitonInfo.Gcutoff_found){
         this->Gc_exciton_ = cfg.excitonInfo.Gc_ReciprocalVectors;
@@ -209,9 +210,16 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
     this->cheb_zmax_          = cfg.screeningInfo.cheb_zmax;
     this->cheb_margin_        = cfg.screeningInfo.cheb_margin;
 
-    if (screeningMode == "q2d_chebyshev" && function == "exciton" && this->potential_ != "rpa") {
-        throw std::invalid_argument("screening.mode = q2d_chebyshev with function = exciton requires potential = rpa.");
+    if ((screeningMode == "q2d_chebyshev" || screeningMode == "q2d_atomic") && function == "exciton" && this->potential_ != "rpa") {
+        throw std::invalid_argument("This screening mode with function = exciton requires potential = rpa.");
     }
+
+    if (screeningMode == "q2d_atomic" && mode != "reciprocalspace")
+        throw std::invalid_argument("q2d_atomic requires reciprocalspace mode.");
+    this->invalidateChebyshevWCache();
+    this->atomicPlaneZ_.reset();
+    this->atomPlaneIndex_.reset();
+    if (screeningMode == "q2d_atomic") this->eigvalKStack_.reset();
 
     if (screeningMode == "q2d_legacy" && this->d_ <= 0.0) {
         throw std::runtime_error("Averaged Q2D screening requires a positive thickness.");
@@ -317,7 +325,7 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
 
         if (cfg.screeningInfo.function == "exciton"){
             int nks = this->ncell*this->ncell;
-            if (this->screeningMode_ == "q2d_chebyshev") {
+            if (this->screeningMode_ == "q2d_chebyshev" || this->screeningMode_ == "q2d_atomic") {
                 this->Chimatrix_.reset();
                 this->epsilonmatrix_.reset();
                 this->Invepsilonmatrix_.reset();
@@ -340,6 +348,7 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
  */
 void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg, const std::string mode){
     
+    if (cfg.screeningInfo.screeningMode == "q2d_atomic") this->setMode(mode);
     this->initializeScreeningAttributes(cfg);
     this->setMode(mode);
 }
@@ -464,7 +473,9 @@ ExcitonTB::ExcitonTB(const SystemConfiguration& config, int ncell, int nbands, i
     }
 
     this->nvalencebands_ = nvbands;
+    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
     this->nconductionbands_ = ncbands;
+    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
 
     if (spin) {
         this->g_s = 1;
@@ -639,6 +650,7 @@ void ExcitonTB::setGauge(std::string gauge){
         throw std::invalid_argument("setGauge(): gauge must be either lattice or atomic");
     }
     this->gauge_ = gauge;
+    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
 }
 
 /**
@@ -651,6 +663,7 @@ void ExcitonTB::setValenceBands(int nvbands){
         throw std::invalid_argument("setValenceBands(): number of valence bands must be a positive integer");
     }
     this->nvalencebands_ = nvbands;
+    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
 }
 
 /**
@@ -663,6 +676,7 @@ void ExcitonTB::setConductionBands(int ncbands){
         throw std::invalid_argument("setConductionBands(): number of valence bands must be a positive integer");
     }
     this->nconductionbands_ = ncbands;
+    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
 }
 
 /**
@@ -808,6 +822,7 @@ void ExcitonTB::setq_points_list(arma::mat q_points)
 */
 void ExcitonTB::setPercentage(double percentage){
     this->percentage_ = percentage;
+    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
 }
 
 /**
@@ -1154,6 +1169,9 @@ const ChebGrid& ExcitonTB::ensureChebGrid() {
 }
 
 void ExcitonTB::invalidateChebyshevWCache() {
+    this->atomicWStack_.clear();
+    this->atomicWStackReady_ = false;
+    this->atomicResults_.clear();
     this->chebWStack_.clear();
     this->chebWStackReady_ = false;
 }
@@ -1442,6 +1460,9 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
         // rpaFT() is valid for strict-2D and legacy q2D G,G'-only dielectric matrices.
         // q2d_chebyshev stores W with composite (G,z) indices and needs a separate
         // z-resolved density contraction.
+        if (this->screeningMode_ == "q2d_atomic") {
+            return this->atomicRPAInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q, k, k2, kQ, k2Q, nGs);
+        }
         if (this->screeningMode_ == "q2d_chebyshev") {
             return this->chebyshevRPAInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q,
                                                      k, k2, kQ, k2Q, nGs);
@@ -1841,6 +1862,13 @@ void ExcitonTB::initializeResultsH0(){
  * @return void.
  */
 void ExcitonTB::initializeHamiltonian(){
+    if (screeningMode_ == "q2d_atomic") {
+        invalidateChebyshevWCache();
+        atomicPlaneZ_.reset();
+        // The BSE W cache releases these auxiliary states after screening.
+        eigveckStack_.set_size(system_->basisdim, system_->basisdim, nk_aux_);
+        eigvalkStack_.set_size(system_->basisdim, nk_aux_);
+    }
 
     if(bands.empty()){
         throw std::invalid_argument("Error: Exciton object must have some bands");
@@ -4352,7 +4380,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
     };
 
     if (this->mode == "reciprocalspace" && (this->potential_ == "rpa" || this->exchangePotential_ == "rpa")) {
-        if (this->screeningMode_ != "q2d_chebyshev" &&
+        if (this->screeningMode_ != "q2d_chebyshev" && this->screeningMode_ != "q2d_atomic" &&
             (this->Invepsilonmatrix_.is_empty() || this->Invepsilonmatrix_.is_zero())) {
             std::cout << "The Bethe-Salpeter Hamiltonian can not be initialized with the 'rpa' potential if the inverse of the dielectric matrix has not been computed. Terminating." << std::endl;
             exit(0);
@@ -4370,7 +4398,15 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
             std::cout << "The number of G vectors to compute the exciton " << this->nReciprocalVectors << " does not match with the number of G vectors in the reciprocal sublattice " << nGs  << " for the cutoff " << this->Gc_exciton_  << " angstrom^{-1}." << std::endl; 
         }
 
-        if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_chebyshev") {
+        if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_atomic") {
+            this->ensureAtomicPlanes();
+            if (!this->atomicWStackReady_) {
+                this->ensureChebyshevScreeningKStates();
+                this->computeAtomicRegularization();
+                this->buildAtomicWStack();
+            }
+        }
+        else if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_chebyshev") {
             std::cout << "Using q2d_chebyshev screened interaction in BSE." << std::endl;
             this->ensureChebGrid();
             if (!this->chebWStackReady_) {
@@ -4458,7 +4494,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
     }
        
     HBS_ = HBS + HBS.t();
-    if (this->screeningMode_ == "q2d_chebyshev" && this->potential_ == "rpa") {
+    if ((this->screeningMode_ == "q2d_chebyshev" || this->screeningMode_ == "q2d_atomic") && this->potential_ == "rpa") {
         for (arma::uword row = 0; row < HBS_.n_rows; ++row) {
             for (arma::uword col = 0; col < HBS_.n_cols; ++col) {
                 const std::complex<double> value = HBS_(row, col);
@@ -4922,7 +4958,13 @@ void ExcitonTB::printScreeningSummary() {
     std::cout << "Screening G vectors: " << this->trunreciprocalLattice_.n_rows << std::endl;
     std::cout << "Screening q points: " << expectedQPoints << std::endl;
 
-    if (this->screeningMode_ == "q2d_chebyshev") {
+    if (this->screeningMode_ == "q2d_atomic") {
+        ensureAtomicPlanes();
+        std::cout << "Matrix representation: (G,atomic plane), analytic point-density RPA" << std::endl;
+        std::cout << "Atomic planes: " << atomicPlaneZ_.n_elem << "; dimension: " << trunreciprocalLattice_.n_rows*atomicPlaneZ_.n_elem << std::endl;
+        std::cout << "Chebyshev order is unused; q=0 uses the existing scalar prescription." << std::endl;
+    }
+    else if (this->screeningMode_ == "q2d_chebyshev") {
         const ChebGrid& grid = this->ensureChebGrid();
         std::cout << "Matrix representation: (G,z),(G',z') Chebyshev operator" << std::endl;
         std::cout << "Chebyshev order: " << grid.Nz << std::endl;
@@ -4943,6 +4985,10 @@ void ExcitonTB::printScreeningSummary() {
 }
 
 void ExcitonTB::printLoadedScreeningSummary() const {
+    if (screeningMode_ == "q2d_atomic") {
+        std::cout << "Stored atomic screening q points: " << atomicResults_.size() << "; BSE W cache: " << atomicWStack_.size() << std::endl;
+        return;
+    }
     const arma::cx_cube* matrix = nullptr;
     if (!this->Invepsilonmatrix_.is_empty()) {
         matrix = &this->Invepsilonmatrix_;
@@ -5503,6 +5549,8 @@ void ExcitonTB::writePolarizabilityMatrix(std::string filename_dielectric) const
  * @return void 
  */
 void ExcitonTB::readInverseDielectricMatrix(std::string filename_screening) {
+    if (screeningMode_ == "q2d_atomic")
+        throw std::invalid_argument("q2d_atomic cannot load a legacy G-only inverse dielectric file; compute atomic screening instead.");
 
     std::complex<double> imag(0,1);
     

@@ -9,6 +9,7 @@
 #include "xatu/ScreeningConfiguration.hpp"
 #include "xatu/ResultTB.hpp"
 #include <array>
+#include "xatu/AtomicScreening.hpp"
 #ifndef constants
 #define PI 3.141592653589793
 #define ec 1.6021766E-19
@@ -87,6 +88,11 @@ class ExcitonTB : public Exciton<SystemTB> {
         bool cheb_zmin_set_ = false;
         bool cheb_zmax_set_ = false;
         ChebGrid chebGrid_;
+        arma::vec atomicPlaneZ_;
+        arma::uvec atomPlaneIndex_;
+        std::vector<AtomicScreeningResult> atomicResults_;
+        std::vector<arma::cx_mat> atomicWStack_;
+        bool atomicWStackReady_ = false;
         uint ncell_aux_ = 10; // Number of unit cells used to compute the dielectric function
         uint nk_aux_ = ncell_aux_*ncell_aux_; // Number of k points used to compute the dielectric function
         uint g_s_ = 1; // Spin degeneracy
@@ -265,6 +271,14 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> compute_2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const double);        
         std::complex<double> compute_2D_DielectricMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&);
         std::complex<double> compute_quasi2D_DielectricMatrixElement(const arma::rowvec &G, const arma::rowvec &G2, const arma::rowvec &q, const double);
+        void ensureAtomicPlanes();
+        arma::cx_vec blochAtomicDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, bool applyGaugeConversion = true) const;
+        arma::cx_mat computeAtomicPolarizability(const arma::rowvec&);
+        AtomicScreeningResult computeAtomicAtQ(const arma::rowvec&);
+        arma::cx_mat atomicBareKernel(const arma::rowvec&, const arma::vec&, const arma::vec&) const;
+        void buildAtomicWStack();
+        void computeAtomicRegularization();
+        std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int);
         ChebGrid buildChebGrid();
         void validateChebGrid(const ChebGrid&) const;
         arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
@@ -285,6 +299,12 @@ class ExcitonTB : public Exciton<SystemTB> {
 
         public:
         // Static dielectric function, BSE initialization and energies
+        // Requires initializeHamiltonian(), as for the existing dielectric methods.
+        void computeAtomicScreening(const arma::mat& qPoints);
+        const std::vector<AtomicScreeningResult>& atomicScreeningResults() const { return atomicResults_; }
+        const arma::vec& atomicPlanePositions() const { return atomicPlaneZ_; }
+        arma::cx_mat sampleAtomicScreenedInteraction(arma::uword iq, const arma::vec& z, const arma::vec& zp) const;
+        void writeAtomicScreening(const std::string& filename) const;
         void initializeHamiltonian();
         void initializeScreeningAttributes(const ScreeningConfiguration&);
         void initializeScreeningAttributes(const ScreeningConfiguration&, const std::string);

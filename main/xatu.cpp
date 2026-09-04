@@ -255,6 +255,14 @@ int main(int argc, char* argv[]){
                 throw std::invalid_argument("function = polarizability is not supported for screening.mode = q2d_averaged.");
             }
         }
+        else if (screeningMode == "q2d_atomic") {
+            if (screeningFunction != "exciton") {
+                bulkExciton.computeAtomicScreening(q_points);
+                bulkExciton.writeAtomicScreening(output + "_q2d_atomic.dat");
+                bulkExciton.printLoadedScreeningSummary();
+                return 0;
+            }
+        }
         else if (screeningMode == "q2d_chebyshev") {
             if (screeningFunction == "dielectric") {
                 bulkExciton.compute_chebyshev_DielectricOperator(q_points);
@@ -284,7 +292,7 @@ int main(int argc, char* argv[]){
                 bulkExciton.writeBZtofile();
             }
 
-            if (screeningMode != "q2d_chebyshev") {
+            if (screeningMode != "q2d_chebyshev" && screeningMode != "q2d_atomic") {
                 std::cout << "Proceeding with computation of the permittivity matrix..." << std::endl;
                 if (screeningMode == "q2d_averaged") {
                     bulkExciton.compute_chebyshev_AveragedDielectricMatrix(bulkExciton.system->kpoints);
