@@ -1,7 +1,13 @@
 We provide a battery of regression tests to ease the development of the code. As regression tests, they ensure that the simulations done are
 reproducible, i.e. repeating the same simulation with the same parameters returns the same physical values. To this end, the tests are done
 using the model files under ```/models```, meaning that any change in these files will results in the tests failing. The exciton configuration files,
-on the other hand, are not used by the tests and can be modified freely. 
+on the other hand, are not used by the tests and can be modified freely.
+
+The separate `atomic_screening.cpp` suite covers atomic screening and the
+inverse-first `q2d_averaged` API. Run it from the repository root after building
+the library; compile with the same include/link flags as the application.
+Its small-model tests also use the example configurations. `averaged_sweep.cpp`
+is a bounded MoS2 screening integration driver (no production BSE).
 
 To use the tests correctly, first build the library with the changes to be tested from the root of the repository:
 ```

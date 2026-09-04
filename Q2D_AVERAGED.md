@@ -1,0 +1,78 @@
+# q2d_averaged: inverse first, then average
+
+On the `q2d_atomic` branch, `q2d_averaged` now retains the full atomic-plane
+and in-plane G response through the screening solve. Only the solved inverse
+response is averaged in z. This deliberately changes the meaning of this mode
+relative to its former average-before-inversion implementation.
+
+For a z-uniform external potential, define T[Ga,G'] = delta[G,G'] and
+J[G,G'a] = delta[G,G'] integral_lo^hi dz v_G(z,z_a)/(hi-lo).
+With the native atomic solve R = solve(I-PB,P), the projected response is
+
+```
+M = I + J R T                       # average of the full inverse response
+epsilon_M(q) = 1 / M[0,0]          # scalar reciprocal, not a matrix inverse head
+epsilon_effective = solve(M, I)    # paired G-space dielectric output
+```
+
+The previous implementation computed epsilon_old = I-J_N P T and then
+inverted that reduced matrix. It discarded feedback through nonuniform
+vertical fields. The new method integrates the point-density distributions
+analytically; no Chebyshev grid or polynomial reconstruction enters the solve
+or average. In-plane local-field channels are retained in R before projection.
+
+## Inputs and outputs
+
+- `screening.mode = q2d_averaged` selects the new definition in both `xatu`
+  and `write_screening`.
+- `function = inversedielectric` writes M to `_invepsilon.dat`.
+- `function = dielectric` writes inverse(M) to `_epsilon.dat`. It does **not**
+  write an average of microscopic epsilon. Its head need not equal epsilon_M.
+- Files retain the existing stacked G-matrix layout, with explicit whitespace
+  and 17-digit precision. Take the reciprocal of the inverse-file head to plot
+  epsilon_M. Old files have no definition metadata and must not be mixed with
+  new results; retain their original configuration/run provenance.
+- `cheb.zmin`, `cheb.zmax` set the averaging interval. Unspecified bounds are
+  the extreme atomic heights plus/minus `cheb.margin`, as before. All atomic
+  planes must lie inside it. `thickness` is not the averaging width in this mode.
+- `cheb.order` is ignored and may be zero or omitted. `q2d_chebyshev` still
+  requires a positive order. Atomic averaging currently requires lattice gauge
+  and reciprocal-space mode.
+- The existing |q+G| < 1e-7 zero-prefactor convention remains: the projected
+  inverse head is 1 at exactly q=0. Fit slopes at small **nonzero** q; this is
+  not a newly derived Gamma prescription.
+
+The public API is `computeAveragedDielectricMatrix(qPointsOrFilename)`.
+The original `compute_chebyshev_AveragedDielectricMatrix` names forward to it
+for source compatibility. Both paired matrices are populated; calling the
+existing `invertDielectricMatrix()` remains valid.
+
+This scalar is for a uniform external potential and the specified observation
+interval. It is not a universal replacement for W between arbitrary charge
+profiles. The full `q2d_atomic` exciton path still contracts W with atomic
+transition densities. Existing `q2d_averaged` exciton runs instead consume the
+new reduced response through their pre-existing G-only approximation.
+
+## Validation
+
+`test/atomic_screening.cpp` checks the analytic inverse average against an
+independent potential-space solve followed by numerical integration, including
+complex local fields, vacuum, translation and omitted-singular-head limits.
+A buckled hBN toy verifies the public averaged API, zero/96 order independence,
+Gamma, seven G channels, multiple q points, paired file outputs and compatibility
+aliases. The same suite retains the existing atomic BSE regressions.
+
+The MoS2 production-mode sweep is compared against the independent analytic
+postprocessing of all 60 native qx/qy results in `atomic_averaged_sweep`, checking
+the complete seven-by-seven reduced inverse matrix, not just its head. See the
+run's validation report for the measured errors and build/test status.
+
+UAM validation (2026-09-04): all 60 fresh full matrices agree with the reference
+within 3.77e-10 relative error; the largest scalar epsilon_M difference is
+9.99e-12. On identical stored R matrices, `test/averaged_projection.cpp`
+reproduces the independent projection exactly at the saved precision. A repeat
+at qy=0.001 finds P differences of 1.71e-15 and R differences of 4.95e-13,
+consistent with amplified inter-run roundoff in the small-q wings. Paired
+matrix inverse residuals are below 1.16e-15; both CLI outputs agree within
+2.78e-17. These are implementation checks at fixed electronic settings, not
+electronic convergence or production exciton-energy tests.

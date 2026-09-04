@@ -3,6 +3,26 @@
 #include <stdexcept>
 
 namespace xatu {
+arma::cx_mat averageAtomicInverseDielectric(const AtomicScreeningResult& result, const arma::vec& z,
+                                           const arma::vec& k, const arma::vec& c, double lo, double hi) {
+    const arma::uword n=z.n_elem, ng=k.n_elem;
+    if (n==0 || ng==0 || c.n_elem!=ng || !(hi>lo) || !std::isfinite(lo+hi) ||
+        !z.is_finite() || !k.is_finite() || !c.is_finite() || arma::any(k<0) ||
+        z.min()<lo || z.max()>hi || result.R.n_rows!=n*ng || result.R.n_cols!=n*ng ||
+        !result.R.is_finite())
+        throw std::invalid_argument("Atomic inverse average: invalid interval, coordinates or response.");
+    arma::cx_mat J(ng,ng*n,arma::fill::zeros), T(ng*n,ng,arma::fill::zeros);
+    for (arma::uword g=0;g<ng;++g) {
+        for (arma::uword a=0;a<n;++a) {
+            // Stable as k tends to zero; a singular Coulomb channel has c=0.
+            J(g,g*n+a)=k(g)==0 ? c(g) : c(g)*
+                (-std::expm1(-k(g)*(z(a)-lo))-std::expm1(-k(g)*(hi-z(a))))/(k(g)*(hi-lo));
+            T(g*n+a,g)=1;
+        }
+    }
+    return arma::eye<arma::cx_mat>(ng,ng)+J*result.R*T;
+}
+
 AtomicScreeningResult solveAtomicScreening(const arma::cx_mat& P, const arma::cx_mat& B) {
     if (P.is_empty() || P.n_rows != P.n_cols || B.n_rows != P.n_rows || B.n_cols != P.n_cols ||
         !P.is_finite() || !B.is_finite())

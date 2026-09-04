@@ -144,8 +144,8 @@ void ScreeningConfiguration::checkContentCoherence(){
     if(screeningInfo.cheb_margin <= 0){
         throw std::invalid_argument("'cheb.margin' must be positive.");
     }
-    if((screeningInfo.screeningMode == "q2d_averaged" || screeningInfo.screeningMode == "q2d_chebyshev") && screeningInfo.cheb_order <= 0){
-        throw std::invalid_argument("'cheb.order' must be positive when screening.mode = q2d_averaged or q2d_chebyshev.");
+    if(screeningInfo.screeningMode == "q2d_chebyshev" && screeningInfo.cheb_order <= 0){
+        throw std::invalid_argument("'cheb.order' must be positive when screening.mode = q2d_chebyshev.");
     }
 };
 

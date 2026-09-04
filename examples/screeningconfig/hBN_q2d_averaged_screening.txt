@@ -1,0 +1,28 @@
+# valence.bands
+1
+# conduction.bands
+1
+# vectors
+0 0
+# momentum
+0.2 0 0
+# function
+inversedielectric
+# screening.mode
+q2d_averaged
+# ncell_aux
+3
+# spin
+false
+# isotropic
+false
+# gcutoff
+3.0
+# thickness
+0
+# cheb.order
+0
+# cheb.zmin
+-2
+# cheb.zmax
+2

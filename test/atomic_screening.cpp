@@ -40,6 +40,25 @@ static void algebra() {
     const std::complex<double> numerical=bare+arma::as_scalar(av*a.R*av.st());
     require(std::abs(xatu::averageAtomicHead(a,z,k(0),c(0),lo,hi)-numerical)<2e-6,"analytic thickness average");
     const auto vacuum=xatu::solveAtomicScreening(0*P,B);
+    const auto projected=xatu::averageAtomicInverseDielectric(a,z,k,c,lo,hi);
+    arma::cx_mat J(2,6,arma::fill::zeros), extend(6,2,arma::fill::zeros);
+    for (arma::uword g=0;g<2;++g) {
+        J.row(g)=arma::mean(A.rows(g*sample.n_elem,(g+1)*sample.n_elem-1),0);
+        extend.submat(g*3,g,g*3+2,g).ones();
+    }
+    // Independently solve for the potential at planes, then integrate the field.
+    const arma::cx_mat planeField=arma::solve(eye-B*P,extend);
+    const arma::cx_mat reducedEye=arma::eye<arma::cx_mat>(2,2);
+    require(rel(projected,reducedEye+J*P*planeField)<2e-6,"inverse-first average differs from integrated total field");
+    require(rel(projected,arma::solve(reducedEye-J*P*extend,reducedEye))>1e-4,"averaging test must distinguish operation orders");
+    require(rel(xatu::averageAtomicInverseDielectric(vacuum,z,k,c,lo,hi),reducedEye)<1e-14,"projected vacuum identity");
+    const auto maskedAverage=xatu::averageAtomicInverseDielectric(gamma,z,k,masked,lo,hi);
+    require(arma::norm(maskedAverage.row(0)-reducedEye.row(0))<1e-14,"projected omitted head convention");
+    require(rel(xatu::averageAtomicInverseDielectric(a,z+3,k,c,lo+3,hi+3),projected)<1e-14,"projection translation invariance");
+    bool badInterval=false;
+    try { xatu::averageAtomicInverseDielectric(a,z,k,c,0,1); }
+    catch(const std::invalid_argument&) { badInterval=true; }
+    require(badInterval,"projection must reject an interval excluding planes");
     require(std::abs(xatu::averageAtomicHead(vacuum,z,1e-12,5,lo,hi)-5.0)<1e-10,"small-q averaging cancellation");
     bool rejected=false;
     try { xatu::solveAtomicScreening(eye,eye); } catch(const std::runtime_error&) { rejected=true; }
@@ -85,10 +104,39 @@ static arma::cx_mat smallBSE(const xatu::SystemConfiguration& model,const std::s
     std::cout << "BSE " << mode << " N=" << order << " percentage=" << percentage << " lowest=" << energies(0) << std::endl;
     return x.HBS;
 }
+static arma::cx_mat averagedToy(const xatu::SystemConfiguration& model,int order,bool alias=false) {
+    auto e=excitonConfig();
+    xatu::ScreeningConfiguration s("examples/screeningconfig/hBN_q2d_averaged_screening.txt");
+    s.screeningInfo.cheb_order=order;
+    xatu::ExcitonTB x(model,*e,s);x.brillouinZoneMesh(3);x.initializeHamiltonian();
+    const arma::mat qs={{0.2,0,0},{0,0.2,0},{0,0,0}};
+    if (alias) x.compute_chebyshev_AveragedDielectricMatrix(qs);
+    else x.computeAveragedDielectricMatrix(qs);
+    x.writeInverseDielectricMatrix("atomic_averaged_inverse.dat");
+    arma::mat raw;require(raw.load("atomic_averaged_inverse.dat",arma::raw_ascii),"projected inverse output missing");
+    const arma::uvec re=arma::regspace<arma::uvec>(0,2,raw.n_cols-2),im=re+1;
+    const arma::cx_mat inverse(raw.cols(re),raw.cols(im));
+    x.writeDielectricMatrix("atomic_averaged_epsilon.dat");
+    require(raw.load("atomic_averaged_epsilon.dat",arma::raw_ascii),"effective epsilon output missing");
+    const arma::cx_mat effective(raw.cols(re),raw.cols(im));
+    const arma::uword ng=inverse.n_cols;
+    require(ng==7 && inverse.n_rows==3*ng,"averaged multi-q G-space output dimensions");
+    for (arma::uword i=0;i<3;++i)
+        require(rel(effective.rows(i*ng,(i+1)*ng-1)*inverse.rows(i*ng,(i+1)*ng-1),arma::eye<arma::cx_mat>(ng,ng))<1e-12,"effective epsilon output is not inverse of projected response");
+    require(std::abs(inverse(2*ng,0)-1.)<1e-14,"q=0 averaged head convention");
+    x.invertDielectricMatrix();x.writeInverseDielectricMatrix("atomic_averaged_inverse.dat");
+    require(raw.load("atomic_averaged_inverse.dat",arma::raw_ascii),"roundtrip inverse output missing");
+    require(rel(arma::cx_mat(raw.cols(re),raw.cols(im)),inverse)<1e-12,"public invert API changed projected inverse");
+    return inverse;
+}
+
 static void small() {
     xatu::SystemConfiguration model("examples/material_models/hBN.model");
     // Buckled two-plane toy model: deliberately exercises interplane W and phases.
     model.systemInfo.motif(0,2)=-0.7; model.systemInfo.motif(1,2)=0.7;
+    const auto averaged=averagedToy(model,0);
+    require(rel(averagedToy(model,96,true),averaged)<1e-13,"q2d_averaged depends on Chebyshev order or legacy API name");
+    std::cout << "PASS inverse-first averaged API, parser, order independence, multi-q exports and Gamma\n";
     const auto exact=smallBSE(model,"q2d_atomic",0,0.5);
     require(rel(smallBSE(model,"q2d_atomic",96,0.5),exact)<1e-13,"atomic BSE depends on unused Chebyshev order");
     double coarse=0;

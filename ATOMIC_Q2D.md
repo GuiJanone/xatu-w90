@@ -2,12 +2,15 @@
 
 `q2d_atomic` is an opt-in experimental backend. It preserves the current
 point-orbital density model and electronic transition sums, but integrates its
-atomic delta functions analytically before inversion. Existing screening modes
-are retained. This is an implementation of the atomic-space reformulation in
+atomic delta functions analytically before inversion. `q2d_averaged` now projects this inverse response after the atomic solve;
+other screening modes are retained. This is an implementation of the atomic-space reformulation in
 the PhD notes, not a finite-order rearrangement of the Chebyshev collocation
 matrix.
 
 ## Equations and implementation
+
+For the inverse-first `q2d_averaged` definition, configuration compatibility,
+and matrix-output semantics, see [Q2D_AVERAGED.md](Q2D_AVERAGED.md).
 
 Indices are ordered as `G*Nplanes + plane`. Only exactly equal atomic heights
 are grouped. The full complex, phase-bearing orbital transition amplitudes are

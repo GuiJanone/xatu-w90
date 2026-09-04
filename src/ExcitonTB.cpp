@@ -139,7 +139,7 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     this->exchangePotential_ = cfg.excitonInfo.exchangePotential;
 
     this->percentage_ = percentage;
-    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
+    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
 
     if (cfg.excitonInfo.Gcutoff_found){
         this->Gc_exciton_ = cfg.excitonInfo.Gc_ReciprocalVectors;
@@ -214,12 +214,12 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
         throw std::invalid_argument("This screening mode with function = exciton requires potential = rpa.");
     }
 
-    if (screeningMode == "q2d_atomic" && mode != "reciprocalspace")
-        throw std::invalid_argument("q2d_atomic requires reciprocalspace mode.");
+    if ((screeningMode == "q2d_atomic" || screeningMode == "q2d_averaged") && mode != "reciprocalspace")
+        throw std::invalid_argument("Atomic screening requires reciprocalspace mode.");
     this->invalidateChebyshevWCache();
     this->atomicPlaneZ_.reset();
     this->atomPlaneIndex_.reset();
-    if (screeningMode == "q2d_atomic") this->eigvalKStack_.reset();
+    if (screeningMode == "q2d_atomic" || screeningMode == "q2d_averaged") this->eigvalKStack_.reset();
 
     if (screeningMode == "q2d_legacy" && this->d_ <= 0.0) {
         throw std::runtime_error("Averaged Q2D screening requires a positive thickness.");
@@ -348,7 +348,7 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
  */
 void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg, const std::string mode){
     
-    if (cfg.screeningInfo.screeningMode == "q2d_atomic") this->setMode(mode);
+    if (cfg.screeningInfo.screeningMode == "q2d_atomic" || cfg.screeningInfo.screeningMode == "q2d_averaged") this->setMode(mode);
     this->initializeScreeningAttributes(cfg);
     this->setMode(mode);
 }
@@ -473,9 +473,9 @@ ExcitonTB::ExcitonTB(const SystemConfiguration& config, int ncell, int nbands, i
     }
 
     this->nvalencebands_ = nvbands;
-    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
+    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
     this->nconductionbands_ = ncbands;
-    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
+    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
 
     if (spin) {
         this->g_s = 1;
@@ -650,7 +650,7 @@ void ExcitonTB::setGauge(std::string gauge){
         throw std::invalid_argument("setGauge(): gauge must be either lattice or atomic");
     }
     this->gauge_ = gauge;
-    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
+    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
 }
 
 /**
@@ -663,7 +663,7 @@ void ExcitonTB::setValenceBands(int nvbands){
         throw std::invalid_argument("setValenceBands(): number of valence bands must be a positive integer");
     }
     this->nvalencebands_ = nvbands;
-    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
+    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
 }
 
 /**
@@ -676,7 +676,7 @@ void ExcitonTB::setConductionBands(int ncbands){
         throw std::invalid_argument("setConductionBands(): number of valence bands must be a positive integer");
     }
     this->nconductionbands_ = ncbands;
-    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
+    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
 }
 
 /**
@@ -822,7 +822,7 @@ void ExcitonTB::setq_points_list(arma::mat q_points)
 */
 void ExcitonTB::setPercentage(double percentage){
     this->percentage_ = percentage;
-    if (screeningMode_ == "q2d_atomic") invalidateChebyshevWCache();
+    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
 }
 
 /**
@@ -1862,7 +1862,7 @@ void ExcitonTB::initializeResultsH0(){
  * @return void.
  */
 void ExcitonTB::initializeHamiltonian(){
-    if (screeningMode_ == "q2d_atomic") {
+    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") {
         invalidateChebyshevWCache();
         atomicPlaneZ_.reset();
         // The BSE W cache releases these auxiliary states after screening.
@@ -3527,109 +3527,13 @@ void ExcitonTB::compute_chebyshev_DielectricOperator(const arma::mat& q_points) 
     compute_chebyshev_DielectricMatrix(q_points);
 }
 
-void ExcitonTB::compute_chebyshev_AveragedDielectricMatrix(std::string kpointsfile) {
-    arma::mat q_points = readQPointsFile(kpointsfile);
-    compute_chebyshev_AveragedDielectricMatrix(q_points);
+// Compatibility entry points for callers of the original averaged API.
+void ExcitonTB::compute_chebyshev_AveragedDielectricMatrix(std::string filename) {
+    computeAveragedDielectricMatrix(filename);
 }
 
-void ExcitonTB::compute_chebyshev_AveragedDielectricMatrix(const arma::mat& q_points) {
-    auto start = high_resolution_clock::now();
-
-    if (this->mode == "realspace") {
-        std::cout << "Numerical screening in real space not implemented. Terminating." << std::endl;
-        std::exit(0);
-    }
-
-    if (this->mode != "reciprocalspace") {
-        throw std::runtime_error("Chebyshev averaged q2D screening requires reciprocal-space mode.");
-    }
-
-    setq_points_list(q_points);
-
-    uint Nqpoints = q_points.n_rows;
-    if (Nqpoints == 0) {
-        throw std::runtime_error("q2d_averaged: no q points were provided.");
-    }
-
-    std::cout << "Using Chebyshev mixed operator followed by z,z' reduction." << std::endl;
-    std::cout << "q2d_averaged: number of requested q-points = " << Nqpoints << std::endl;
-
-    ChebGrid grid = buildChebGrid();
-    const double Lz = grid.zmax - grid.zmin;
-    if (!(Lz > 0.0)) {
-        throw std::runtime_error("q2d_averaged: invalid Chebyshev interval length.");
-    }
-
-    arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
-    uint nGs = ReciprocalVectors.n_rows;
-    int Nz = grid.Nz;
-    uint Ntot = nGs * Nz;
-
-    auto reduce_operator = [&](const arma::cx_mat& epsilon_op) {
-        if (epsilon_op.n_rows != Ntot || epsilon_op.n_cols != Ntot) {
-            throw std::runtime_error("q2d_averaged: Chebyshev operator dimensions do not match nGs*Nz.");
-        }
-
-        arma::cx_mat epsilonbar(nGs, nGs, arma::fill::zeros);
-        for (uint iG = 0; iG < nGs; ++iG) {
-            for (uint iG2 = 0; iG2 < nGs; ++iG2) {
-                std::complex<double> value = 0.0;
-                for (int iz = 0; iz < Nz; ++iz) {
-                    for (int jz = 0; jz < Nz; ++jz) {
-                        value += grid.weights(iz) *
-                                 epsilon_op(chebIndex(iG, iz, Nz),
-                                            chebIndex(iG2, jz, Nz));
-                    }
-                }
-                epsilonbar(iG, iG2) = value / Lz;
-            }
-        }
-        return epsilonbar;
-    };
-
-    arma::cx_mat identity_op(Ntot, Ntot, arma::fill::eye);
-    arma::cx_mat identity_reduced = reduce_operator(identity_op);
-    arma::cx_mat identity_expected(nGs, nGs, arma::fill::eye);
-    double identity_error = arma::norm(identity_reduced - identity_expected, "fro");
-    if (identity_error > 1E-10) {
-        throw std::runtime_error("q2d_averaged: catastrophic Chebyshev reduction identity validation error.");
-    }
-
-    this->epsilonmatrix_.set_size(nGs, nGs, Nqpoints);
-    this->epsilonmatrix_.zeros();
-    this->Chimatrix_.reset();
-    this->Invepsilonmatrix_.reset();
-
-    uint nk = this->nk_aux;
-    uint basisdim = system->basisdim;
-    this->eigveckqStack_.set_size(basisdim, basisdim, nk);
-    this->eigvalkqStack_.set_size(basisdim, nk);
-
-    std::cout << "Computing Chebyshev-averaged q2D dielectric matrix in the specified q points... " << std::flush;
-
-    for (uint iq = 0; iq < Nqpoints; ++iq) {
-        arma::rowvec q = q_points.row(iq);
-
-        #pragma omp parallel for
-        for (uint ik = 0; ik < nk; ++ik) {
-            arma::vec auxEigVal_local(basisdim);
-            arma::cx_mat auxEigvec_local(basisdim, basisdim);
-            arma::rowvec kq = this->kpoints_aux.row(ik) + q;
-            system->solveBands(kq, auxEigVal_local, auxEigvec_local);
-
-            auxEigvec_local = fixGlobalPhase(auxEigvec_local);
-            this->eigvalkqStack_.col(ik) = auxEigVal_local;
-            this->eigveckqStack_.slice(ik) = auxEigvec_local;
-        }
-
-        arma::cx_mat epsilon_op = compute_chebyshev_DielectricMatrix(q, ReciprocalVectors, grid, false);
-        arma::cx_mat epsilonbar = reduce_operator(epsilon_op);
-        this->epsilonmatrix_.slice(iq) = epsilonbar;
-    }
-
-    auto stop = high_resolution_clock::now();
-    auto duration = duration_cast<milliseconds>(stop - start);
-    std::cout << "Done in " << duration.count()/1000.0 << " s." << std::endl << std::flush;
+void ExcitonTB::compute_chebyshev_AveragedDielectricMatrix(const arma::mat& qs) {
+    computeAveragedDielectricMatrix(qs);
 }
 
 /*
@@ -5171,7 +5075,7 @@ void ExcitonTB::writeInverseDielectricMatrix(std::string filename_dielectric) {
             for (uint g = 0; g < ngs; g++){
                 for (uint g2 = 0; g2 < ngs; g2++){
                     std::complex<double> aux = this->Invepsilonmatrix_.slice(i).at(g,g2);
-                    fprintf(textfile, "%11.7lf%11.7lf", real(aux), imag(aux));
+                    fprintf(textfile, screeningMode_ == "q2d_averaged" ? " %.17e %.17e" : "%11.7lf%11.7lf", real(aux), imag(aux));
                 }
                 fprintf(textfile, "\n");
             }
@@ -5215,7 +5119,7 @@ void ExcitonTB::writeDielectricMatrix(std::string filename_dielectric) const
                 for (unsigned int g2 = 0; g2 < ngs; g2++)
                 {
                     std::complex<double> aux = this->epsilonmatrix_.slice(i).at(g, g2);
-                    fprintf(textfile, "%11.7lf%11.7lf", real(aux), imag(aux));
+                    fprintf(textfile, screeningMode_ == "q2d_averaged" ? " %.17e %.17e" : "%11.7lf%11.7lf", real(aux), imag(aux));
                 }
                 fprintf(textfile, "\n");
             }

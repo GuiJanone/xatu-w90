@@ -6,12 +6,12 @@
 
 namespace xatu {
 void ExcitonTB::ensureAtomicPlanes() {
-    if (screeningMode_ != "q2d_atomic" || mode_ != "reciprocalspace")
-        throw std::invalid_argument("Atomic screening requires q2d_atomic and reciprocalspace.");
+    if ((screeningMode_ != "q2d_atomic" && screeningMode_ != "q2d_averaged") || mode_ != "reciprocalspace")
+        throw std::invalid_argument("Atomic screening requires q2d_atomic or q2d_averaged in reciprocalspace.");
     // The inherited public gauge accessor is a value snapshot, not a reference.
     // Until that shared pipeline is corrected, reject non-lattice requests explicitly.
     if (gauge_ != "lattice")
-        throw std::invalid_argument("q2d_atomic currently supports lattice gauge only.");
+        throw std::invalid_argument("Atomic screening currently supports lattice gauge only.");
     if (!atomicPlaneZ_.is_empty()) return;
     const arma::vec z = system_->motif.col(2);
     if (z.is_empty() || !z.is_finite()) throw std::invalid_argument("Invalid atomic heights.");
@@ -86,6 +86,46 @@ arma::cx_mat ExcitonTB::sampleAtomicScreenedInteraction(arma::uword iq, const ar
     const arma::cx_mat A=atomicBareKernel(q,z,atomicPlaneZ_);
     const arma::cx_mat right=atomicBareKernel(q,atomicPlaneZ_,zp);
     return atomicBareKernel(q,z,zp)+A*atomicResults_[iq].R*right;
+}
+
+void ExcitonTB::computeAveragedDielectricMatrix(std::string filename) {
+    computeAveragedDielectricMatrix(readQPointsFile(filename));
+}
+
+void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
+    if (screeningMode_ != "q2d_averaged")
+        throw std::invalid_argument("Averaged dielectric response requires q2d_averaged mode.");
+    ensureAtomicPlanes();
+    const double lo=cheb_zmin_set_ ? cheb_zmin_ : atomicPlaneZ_.min()-cheb_margin_;
+    const double hi=cheb_zmax_set_ ? cheb_zmax_ : atomicPlaneZ_.max()+cheb_margin_;
+    if (!(hi>lo) || !std::isfinite(lo+hi) || atomicPlaneZ_.min()<lo || atomicPlaneZ_.max()>hi)
+        throw std::invalid_argument("q2d_averaged: averaging interval must contain all atomic planes.");
+    // Keep the full (G,plane) response through inversion; only then reduce z.
+    computeAtomicScreening(qs);
+    const arma::uword ng=trunreciprocalLattice_.n_rows, n=atomicPlaneZ_.n_elem;
+    arma::cx_cube inverse(ng,ng,qs.n_rows), effective(ng,ng,qs.n_rows);
+    const arma::cx_mat identity=arma::eye<arma::cx_mat>(ng,ng);
+    for (arma::uword iq=0;iq<qs.n_rows;++iq) {
+        arma::vec k(ng),c(ng);
+        const auto& a=atomicResults_[iq];
+        for (arma::uword g=0;g<ng;++g) {
+            k(g)=arma::norm(qs.row(iq)+trunreciprocalLattice_.row(g));
+            c(g)=std::real(a.B(g*n,g*n));
+        }
+        inverse.slice(iq)=averageAtomicInverseDielectric(a,atomicPlaneZ_,k,c,lo,hi);
+        // Preserve the existing paired matrix-output API. This inverse of the
+        // reduced response is NOT an average of the microscopic epsilon.
+        if (!arma::solve(effective.slice(iq),inverse.slice(iq),identity,arma::solve_opts::no_approx) ||
+            !effective.slice(iq).is_finite() ||
+            arma::norm(inverse.slice(iq)*effective.slice(iq)-identity,"fro")>1e-10*arma::norm(identity,"fro"))
+            throw std::runtime_error("q2d_averaged: singular or inaccurate projected inverse response.");
+    }
+    Invepsilonmatrix_=std::move(inverse);
+    epsilonmatrix_=std::move(effective);
+    std::cout << "q2d_averaged: atomic inverse first, then uniform-z average on ["
+              << lo << ", " << hi << "]; no Chebyshev interpolation.\n"
+              << "epsilon_M = 1 / projected_inverse(0,0); epsilon output is inverse(projected_inverse)."
+              << std::endl;
 }
 
 void ExcitonTB::buildAtomicWStack() {

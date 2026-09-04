@@ -316,6 +316,11 @@ class ExcitonTB : public Exciton<SystemTB> {
         void compute_2D_DielectricMatrix(const arma::mat&);
         void compute_chebyshev_DielectricOperator(std::string);
         void compute_chebyshev_DielectricOperator(const arma::mat&);
+        // q2d_averaged: atomic inverse first, then analytic uniform-z projection.
+        // epsilonmatrix = inverse(projected inverse); Invepsilonmatrix = projected inverse.
+        void computeAveragedDielectricMatrix(std::string);
+        void computeAveragedDielectricMatrix(const arma::mat&);
+        // Compatibility aliases; these no longer construct a Chebyshev grid.
         void compute_chebyshev_AveragedDielectricMatrix(std::string);
         void compute_chebyshev_AveragedDielectricMatrix(const arma::mat&);
         void compute_chebyshev_DielectricMatrix(std::string);
