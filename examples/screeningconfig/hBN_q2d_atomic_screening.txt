@@ -1,0 +1,16 @@
+# function
+inversedielectric
+# screening.mode
+q2d_atomic
+# valence.bands
+1
+# conduction.bands
+1
+# ncell_aux
+3
+# spin
+false
+# gcutoff
+0
+# momentum
+0.2 0 0

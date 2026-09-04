@@ -1,0 +1,14 @@
+# label
+hBN_atomic
+# ncells
+3
+# bands
+1
+# potential
+rpa
+# dielectric
+1 1 10
+# gcutoff
+0
+# percentage
+0.5
