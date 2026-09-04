@@ -131,7 +131,7 @@ calculation running. The large MoS2 exciton benchmark remains for HPC.
 
 The native MoS2 `P` reproduces the independently recovered old-run susceptibility
 within 5.6e-14 relative error at q=0.001, 0.2, and 1 inverse Angstrom. Atomic-plane
-W agrees with that reference within 2.4e-10 (the largest error is at the smallest
+W agrees with that reference within 2.5e-10 (the largest error is at the smallest
 q). This checks the full seven-G, six-plane electronic calculation, not only the
 small model. The bilayer's 158 centres reduce exactly to six planes, yielding
 42-dimensional screening matrices.
