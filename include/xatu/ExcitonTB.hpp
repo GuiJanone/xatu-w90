@@ -48,6 +48,33 @@ inline int chebIndex(int iG, int iz, int Nz) {
     return iG * Nz + iz;
 }
 
+/**
+ * Read-only q2d_atomic diagnostic: the z-site-pair decomposition of the BSE direct term.
+ * @details Eab[s](a,b) = <A^lambda|K^d_ab|A^lambda> in eV, where K^d is the direct-interaction
+ * part of the BSE Hamiltonian exactly as BShamiltonian assembles it (K^d_ij = -D_ij, Hermitized),
+ * and K^d_ab retains only the z-site pair (a,b) of the atomic screened interaction W_{Ga,G'b},
+ * keeping the full G,G' local-field sum. By construction sum_ab Eab = Edirect.
+ */
+struct AtomicZDecomposition {
+    // Zero-based BSE eigenstate indices that were decomposed.
+    arma::uvec states;
+    // Exciton eigenvalues of those states, eV.
+    arma::vec energies;
+    // Heights of the atomic z-sites, Angstrom; same grouping as the screening.
+    arma::vec planeZ;
+    // Nz x Nz decomposition per requested state, eV.
+    std::vector<arma::cx_mat> Eab;
+    // Direct expectation value from the production scalar contraction, eV.
+    arma::cx_vec Edirect;
+    // Sum over site pairs of Eab, eV.
+    arma::cx_vec Esum;
+    // |Esum - Edirect| and its value relative to |Edirect|.
+    arma::vec residual, relativeResidual;
+    // |Edirect - (E_lambda - <A|H0|A>)|, eV. NaN when exchange is active, since the
+    // BSE then also contains the exchange kernel and the two cannot be separated here.
+    arma::vec hamiltonianResidual;
+};
+
 class ExcitonTB : public Exciton<SystemTB> {
 
     // ----------------------------------- Attributes -----------------------------------
@@ -93,6 +120,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::vector<AtomicScreeningResult> atomicResults_;
         std::vector<arma::cx_mat> atomicWStack_;
         bool atomicWStackReady_ = false;
+        // Optional z-site-pair diagnostic. Empty/zero means disabled and nothing extra is computed.
+        int zDecompositionLowest_ = 0;
+        arma::uvec zDecompositionList_;
+        AtomicZDecomposition zDecomposition_;
         uint ncell_aux_ = 10; // Number of unit cells used to compute the dielectric function
         uint nk_aux_ = ncell_aux_*ncell_aux_; // Number of k points used to compute the dielectric function
         uint g_s_ = 1; // Spin degeneracy
@@ -278,7 +309,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_mat atomicBareKernel(const arma::rowvec&, const arma::vec&, const arma::vec&) const;
         void buildAtomicWStack();
         void computeAtomicRegularization();
-        std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int);
+        // The trailing pointer is the optional z-site-resolved decomposition of the returned
+        // scalar; it is null on the production path, which is then bit-for-bit unchanged.
+        std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr);
         ChebGrid buildChebGrid();
         void validateChebGrid(const ChebGrid&) const;
         arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
@@ -305,6 +338,12 @@ class ExcitonTB : public Exciton<SystemTB> {
         const arma::vec& atomicPlanePositions() const { return atomicPlaneZ_; }
         arma::cx_mat sampleAtomicScreenedInteraction(arma::uword iq, const arma::vec& z, const arma::vec& zp) const;
         void writeAtomicScreening(const std::string& filename) const;
+        // Optional z-site-pair decomposition of the BSE direct term (read-only diagnostic).
+        void setAtomicZDecomposition(int nLowestStates, const arma::ivec& stateList = {});
+        bool atomicZDecompositionRequested() const { return zDecompositionLowest_ > 0 || !zDecompositionList_.is_empty(); }
+        void computeAtomicZDecomposition(const arma::vec& eigval, const arma::cx_mat& eigvec);
+        const AtomicZDecomposition& atomicZDecomposition() const { return zDecomposition_; }
+        void writeAtomicZDecomposition(const std::string& filename) const;
         void initializeHamiltonian();
         void initializeScreeningAttributes(const ScreeningConfiguration&);
         void initializeScreeningAttributes(const ScreeningConfiguration&, const std::string);

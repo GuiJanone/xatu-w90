@@ -174,10 +174,99 @@ static void small() {
     require(rejected,"unsupported gauge must fail explicitly");
     std::cout << "PASS small BSE, Gamma regularization, finite-Q, order independence, continuum sampling\n";
 }
+static void zdecompositionCase(const xatu::SystemConfiguration& model,double cutoff,arma::rowvec Q,
+                               double percentage,arma::uword expectedSites) {
+    auto e=excitonConfig(); e->excitonInfo.percentage=percentage; e->excitonInfo.Q=Q;
+    e->excitonInfo.Gc_ReciprocalVectors=cutoff;
+    auto s=screeningConfig("q2d_atomic"); s->screeningInfo.Gcutoff=cutoff;
+    // Reference: identical inputs with the diagnostic switched off.
+    xatu::ExcitonTB ref(model,*e,*s);
+    ref.brillouinZoneMesh(3); ref.initializeHamiltonian(); ref.BShamiltonian();
+    require(!ref.atomicZDecompositionRequested(),"the z-site diagnostic must default to disabled");
+    arma::vec refVal;
+    require(arma::eig_sym(refVal,ref.HBS),"reference BSE diagonalization failed");
+
+    s->screeningInfo.zdecomposition_states=3;
+    s->screeningInfo.zdecomposition_statelist=arma::ivec{5};
+    xatu::ExcitonTB x(model,*e,*s);
+    x.brillouinZoneMesh(3); x.initializeHamiltonian();
+    bool tooEarly=false;
+    try { arma::vec v; arma::cx_mat m; x.computeAtomicZDecomposition(v,m); }
+    catch(const std::exception&) { tooEarly=true; }
+    require(tooEarly,"decomposition before the BSE must fail explicitly");
+    x.BShamiltonian();
+    require(x.atomicZDecompositionRequested(),"configuration did not enable the z-site diagnostic");
+    // Two separate BSE builds agree only up to the pre-existing nondeterministic OpenMP
+    // summation order of the polarizability (~1e-17 relative), so compare at that level.
+    require(rel(x.HBS,ref.HBS)<1e-13,"enabling the diagnostic changed the BSE Hamiltonian");
+    arma::vec val; arma::cx_mat vec;
+    require(arma::eig_sym(val,vec,x.HBS),"BSE diagonalization failed");
+    require(arma::abs(val-refVal).max()<1e-12*std::max(1.,arma::abs(refVal).max()),
+            "enabling the diagnostic changed the exciton eigenvalues");
+
+    // Read-only: running the diagnostic must not disturb the object it reads from.
+    const arma::cx_mat hamiltonianBefore=x.HBS;
+    x.computeAtomicZDecomposition(val,vec);
+    require(arma::approx_equal(x.HBS,hamiltonianBefore,"absdiff",0.),"the diagnostic mutated the BSE Hamiltonian");
+    arma::vec val2; arma::cx_mat vec2;
+    require(arma::eig_sym(val2,vec2,x.HBS),"post-diagnostic diagonalization failed");
+    require(arma::approx_equal(val2,val,"absdiff",0.) && arma::approx_equal(vec2,vec,"absdiff",0.),
+            "the diagnostic mutated the exciton eigenpairs");
+    x.BShamiltonian();
+    require(rel(x.HBS,hamiltonianBefore)<1e-13,"the diagnostic disturbed the screening or W cache");
+    const auto& d=x.atomicZDecomposition();
+    require(d.states.n_elem==4 && d.states(0)==0 && d.states(1)==1 && d.states(2)==2 && d.states(3)==4,
+            "lowest-N plus explicit state selection");
+    require(d.planeZ.n_elem==expectedSites && arma::approx_equal(d.planeZ,x.atomicPlanePositions(),"absdiff",0.),
+            "site heights must be the screening plane heights");
+    for (arma::uword i=0;i<d.states.n_elem;++i) {
+        const double scale=std::max(std::abs(d.Edirect(i)),1e-12);
+        require(d.Eab[i].n_rows==expectedSites && d.Eab[i].n_cols==expectedSites,"E_ab dimensions");
+        require(std::abs(arma::accu(d.Eab[i])-d.Esum(i))<1e-13*scale,"stored E_ab do not sum to the reported total");
+        require(d.residual(i)<1e-12*scale,"sum_ab E_ab does not reproduce the production direct term");
+        require(std::abs(std::imag(d.Esum(i)))<1e-12*scale,"summed direct expectation value is not real");
+        require(std::abs(std::imag(d.Edirect(i)))<1e-12*scale,"production direct expectation value is not real");
+        // Independent of the decomposition: the direct kernel is the whole BSE minus H0 here.
+        require(d.hamiltonianResidual(i)<1e-11*std::max(1.,std::abs(d.energies(i))),
+                "E_direct disagrees with E_lambda - <H0> of the diagonalized BSE");
+        require(std::abs(d.energies(i)-val(d.states(i)))<1e-15,"reported exciton energy");
+    }
+    std::cout << "zdecomposition Gc=" << cutoff << " Q=" << arma::norm(Q) << " percentage=" << percentage
+              << " sites=" << d.planeZ.n_elem
+              << " E1=" << d.energies(0) << " E_direct1=" << std::real(d.Edirect(0))
+              << " residual=" << d.residual(0) << " (rel " << d.relativeResidual(0)
+              << "), |E_direct-(E-<H0>)|=" << d.hamiltonianResidual(0) << std::endl;
+    x.writeAtomicZDecomposition("atomic_zdecomposition_toy.dat");
+}
+
+static void zdecomposition() {
+    xatu::SystemConfiguration model("examples/material_models/hBN.model");
+    model.systemInfo.motif(0,2)=-0.7; model.systemInfo.motif(1,2)=0.7;
+    // One G, zero momentum, active q=0 head; then seven G and finite Q, which exercises the
+    // folded-q reciprocal shift; then the head switched off.
+    zdecompositionCase(model,0,{0,0,0},0.5,2);
+    zdecompositionCase(model,3.0,{0.1,0.02,0},0.5,2);
+    zdecompositionCase(model,3.0,{0.1,0.02,0},0,2);
+    // The written file must round-trip.
+    std::ifstream file("atomic_zdecomposition_toy.dat");
+    require(file.is_open(),"z-site decomposition output missing");
+    std::string token; arma::uword sites=0; int blocks=0, rows=0;
+    while (file >> token) {
+        if (token=="sites") { file >> sites; }
+        else if (token=="z") { double idx,z; file >> idx >> z; }
+        else if (token=="state") { std::string line; std::getline(file,line); ++blocks; }
+        else if (token[0]=='#') { std::string line; std::getline(file,line); }
+        else { double b,za,zb,re,im; file >> b >> za >> zb >> re >> im; ++rows; }
+    }
+    require(sites==2 && blocks==4 && rows==static_cast<int>(4*sites*sites),
+            "z-site decomposition output block structure");
+    std::cout << "PASS z-site decomposition: reconstruction, Hamiltonian identity, read-only, output format\n";
+}
+
 int main(int argc,char** argv) {
     try {
         const std::string task=argc>1?argv[1]:"unit";
-        if(task=="unit") { algebra(); small(); }
+        if(task=="unit") { algebra(); small(); zdecomposition(); }
         else if(task=="mos2" && argc==5) {
             xatu::Wannier90Configuration model(argv[2],std::stoi(argv[3]));
             auto e=excitonConfig();

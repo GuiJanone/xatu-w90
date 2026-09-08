@@ -51,6 +51,8 @@ Source locations:
 - `src/ExcitonTBAtomic.cpp`: phase-preserving plane amplitudes, electronic RPA
   sum, q preparation, W cache, sampling, export, and BSE contraction.
 - `src/ExcitonTB.cpp`: mode dispatch and cache invalidation.
+- `src/ExcitonTBAtomic.cpp`: also the optional z-site decomposition of the direct
+  term and its writer; `src/ScreeningConfiguration.cpp` parses its two keys.
 
 ## Gamma and output semantics
 
@@ -82,6 +84,77 @@ supports lattice gauge only, matching the production diagnostic runs. Requests
 for another gauge fail explicitly: the inherited public gauge accessor is a
 value snapshot, so changing the shared gauge pipeline requires a separate fix
 and validation. In-plane q and G are required.
+
+## Optional z-site decomposition of the BSE direct term
+
+This is a read-only diagnostic on top of the BSE above. It is disabled unless
+requested and changes nothing when it is off.
+
+For a converged exciton `lambda` it evaluates
+
+```text
+E_ab(lambda) = <A^lambda| K^d_ab |A^lambda>
+```
+
+`K^d` is the direct-interaction part of the Bethe-Salpeter Hamiltonian exactly as
+`BShamiltonian` assembles it, `K^d_ij = -D_ij`, so a bound exciton has a negative
+`E_direct` and the sign convention is that of `HBS`. `K^d_ab` retains only the
+ordered z-site pair `(a,b)` of `W[Ga,G'b]`; the full `G,G'` local-field sum stays
+inside each entry. By construction
+
+```text
+sum_ab E_ab(lambda) = E_direct(lambda) = <A^lambda| K^d |A^lambda>
+```
+
+Sites are the same groups of exactly equal atomic heights the screening already
+uses, in the same order. No species, layer or plane grouping is done here;
+`a`, `z_a`, `b`, `z_b` and `E_ab` are written out and everything downstream
+(layer assignment, intra/interlayer sums, plots) stays in post-processing.
+
+The decomposition reuses the production contraction rather than reproducing it.
+`atomicRPAInteractionTerm` takes an optional output matrix; on the production path
+that pointer is null and the routine is unchanged. When it is set, the same
+`rho_c`, `rho_v`, `W`, q folding, G and site ordering, gauge, `1/totalCells`
+normalization and `q=0` scalar head are regrouped so each ordered site pair keeps
+its own entry. The `q=0` head enters only through the `G=0` block, so it splits
+site by site and is included in the `a,b` sum; it is not left out because
+production handles it separately.
+
+The contraction with `A^lambda` repeats the triangular basis-pair loop of
+`BShamiltonian` with the same coefficients and the same Hermitization: `-D_ij`
+above the diagonal, its conjugate below, `-Re(D_ii)` on it. The `(i,j)` and
+`(j,i)` elements therefore drop conjugate contributions into the same `(a,b)`
+entry, so each `E_ab` comes out real and the total is real. Nothing is discarded
+by that: the imaginary column is still written, and each `E_ab` is stored complex
+so the file can carry a complex decomposition unchanged. `E_ab` is not symmetric
+in `a,b` -- `rho_c` sits on the `a` side and `rho_v` on the `b` side -- and that
+asymmetry is preserved.
+
+Enable it from the screening configuration, which already selects `q2d_atomic`:
+
+```text
+# zdecomposition.states
+3
+# zdecomposition.statelist
+5
+```
+
+`zdecomposition.states` decomposes the lowest N exciton states;
+`zdecomposition.statelist` adds explicit 1-based indices, matching the printed
+spectrum. Either key alone is enough; both require `screening.mode = q2d_atomic`
+and `function = exciton`. Only states actually stored by the diagonalization
+(`-n`) can be requested. The cost is roughly one extra BSE assembly pass, so
+request a few states, not hundreds.
+
+Output goes to `<label>_zdecomposition.dat` in the
+`xatu_q2d_atomic_zdecomposition_v1` format: the site heights, then one block per
+exciton with its index, energy, `E_direct`, `sum_ab E_ab`, the absolute and
+relative reconstruction residual, and `|E_direct - (E_lambda - <H0>)|`, followed
+by `Nsites*Nsites` rows of `a b z_a z_b Re(E_ab) Im(E_ab)`. The last residual is
+an independent check against the diagonalized Hamiltonian and is only defined
+without exchange, where the BSE kernel is the direct term alone; with exchange it
+is written as `nan`. `test/read_zdecomposition.py` reads the file and re-checks
+the reconstruction outside XATU.
 
 ## Running and testing
 
@@ -126,6 +199,17 @@ python test/compare_atomic_reference.py atomic_mos2.dat \
   /path/to/convergence_diagnostics reference_comparison.json
 ```
 
+The z-site decomposition runs through the ordinary binary. Add the two
+`zdecomposition.*` keys to a `function = exciton`, `screening.mode = q2d_atomic`
+screening file and run as usual; a small bilayer MoS2 check takes well under a
+minute on one node:
+
+```sh
+OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 bin/xatu --w90 46 mos2_tb.dat \
+  exciton.config -e -n 12 -z screening.config
+python test/read_zdecomposition.py <label>_zdecomposition.dat
+```
+
 For long remote work, dispatch these bounded commands through `nohup`, with
 stdin detached and a log/status file, rather than leaving a foreground SSH
 calculation running. The large MoS2 exciton benchmark remains for HPC.
@@ -142,6 +226,30 @@ small model. The bilayer's 158 centres reduce exactly to six planes, yielding
 The existing parser regression suite gives the same six passes and one failure
 (`FileParsing.W90fileParsing`, Hamiltonian hashes at tests.cpp:229) on the original
 build and this branch. The pre-existing failure is not fixed or hidden here.
+
+The z-site decomposition was checked on the toy two-plane model at one and seven
+G vectors, at zero and finite total momentum, and with the `q=0` head both active
+and disabled. In every case `sum_ab E_ab` reproduces the production direct term to
+roundoff, `E_direct` matches `E_lambda - <H0>` of the diagonalized BSE to about
+`1e-14` eV, and running the diagnostic leaves `HBS` and its eigenpairs bitwise
+unchanged. Two separate BSE builds of the same input agree only to about `1e-17`
+relative because the polarizability sum already depends on OpenMP scheduling; that
+is pre-existing and is not fixed or hidden here.
+
+On the native bilayer at a 6x6 BSE mesh, a 6x6 screening mesh, seven G vectors,
+six atomic planes and an eight-band screening window, the four decomposed states
+reconstruct the direct term to about `1e-15` eV absolute and relative, with
+`|E_direct - (E_lambda - <H0>)|` of the same order and an exactly zero imaginary
+total. The last digits move between runs with the thread count, for the same
+reason the polarizability sum does. That mesh is far from converged and its
+exciton energies are not production numbers; the check is on the decomposition, not on the spectrum.
+
+Running the same bilayer input through the unmodified baseline binary and through
+this branch, with the diagnostic off and then on, gives bitwise identical
+`.eigval`, `.states` and `.kwf` files and bitwise identical excitonic and
+single-particle conductivity outputs (`_ex`, `_ex_imag`, `_ex_osc`, `_sp`,
+`_sp_imag`). The gtest parser suite was not rebuilt for this change: gtest is not
+available in the environment used here.
 
 These tests establish implementation agreement for the specified cases. They
 do not converge the band window, k mesh, G cutoff, BSE mesh, or Gamma prescription,

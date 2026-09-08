@@ -209,6 +209,7 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
     this->cheb_zmin_          = cfg.screeningInfo.cheb_zmin;
     this->cheb_zmax_          = cfg.screeningInfo.cheb_zmax;
     this->cheb_margin_        = cfg.screeningInfo.cheb_margin;
+    this->setAtomicZDecomposition(cfg.screeningInfo.zdecomposition_states, cfg.screeningInfo.zdecomposition_statelist);
 
     if ((screeningMode == "q2d_chebyshev" || screeningMode == "q2d_atomic") && function == "exciton" && this->potential_ != "rpa") {
         throw std::invalid_argument("This screening mode with function = exciton requires potential = rpa.");
@@ -4867,6 +4868,9 @@ void ExcitonTB::printScreeningSummary() {
         std::cout << "Matrix representation: (G,atomic plane), analytic point-density RPA" << std::endl;
         std::cout << "Atomic planes: " << atomicPlaneZ_.n_elem << "; dimension: " << trunreciprocalLattice_.n_rows*atomicPlaneZ_.n_elem << std::endl;
         std::cout << "Chebyshev order is unused; q=0 uses the existing scalar prescription." << std::endl;
+        if (atomicZDecompositionRequested()) {
+            std::cout << "z-site-pair decomposition of the BSE direct term: enabled (read-only diagnostic)" << std::endl;
+        }
     }
     else if (this->screeningMode_ == "q2d_chebyshev") {
         const ChebGrid& grid = this->ensureChebGrid();

@@ -8,6 +8,12 @@ inverse-first `q2d_averaged` API. Run it from the repository root after building
 the library; compile with the same include/link flags as the application.
 Its small-model tests also use the example configurations. `averaged_sweep.cpp`
 is a bounded MoS2 screening integration driver (no production BSE).
+The `unit` task of `atomic_screening.cpp` also covers the optional z-site
+decomposition of the BSE direct term: reconstruction of the production direct
+expectation value, agreement with `E_lambda - <H0>` of the diagonalized BSE, and
+that enabling the diagnostic leaves the Hamiltonian and eigenpairs untouched.
+`read_zdecomposition.py` parses the resulting `*_zdecomposition.dat` and repeats
+the reconstruction check outside XATU.
 
 To use the tests correctly, first build the library with the changes to be tested from the root of the repository:
 ```

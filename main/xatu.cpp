@@ -327,6 +327,15 @@ int main(int argc, char* argv[]){
 
     std::string output = excitonConfig->excitonInfo.label;
 
+    // Optional q2d_atomic diagnostic: z-site-pair decomposition of the BSE direct term.
+    // Read-only; the exciton spectrum and every other output above are untouched.
+    if (bulkExciton.atomicZDecompositionRequested()){
+        bulkExciton.computeAtomicZDecomposition(results->eigval, results->eigvec);
+        std::string filename_zdec = output + "_zdecomposition.dat";
+        std::cout << "Writing z-site decomposition to file: " << filename_zdec << std::endl;
+        bulkExciton.writeAtomicZDecomposition(filename_zdec);
+    }
+
     // --------------------------- Output ---------------------------
     bool writeEigvals = energyArg.isSet();
     if(writeEigvals){

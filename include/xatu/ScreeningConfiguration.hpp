@@ -55,6 +55,11 @@ class ScreeningConfiguration : public ConfigurationBase{
         double cheb_zmax = std::numeric_limits<double>::quiet_NaN();
         // Margin used when Chebyshev interval bounds are inferred
         double cheb_margin = 1.0;
+        // Optional q2d_atomic diagnostic: number of lowest exciton states whose BSE direct
+        // term is decomposed into z-site pairs. Zero means the diagnostic is disabled.
+        int zdecomposition_states = 0;
+        // Optional explicit list of exciton states (1-based) to decompose instead of/besides the lowest ones.
+        arma::ivec zdecomposition_statelist = {};
     };
 
     public:

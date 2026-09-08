@@ -82,6 +82,13 @@ void ScreeningConfiguration::parseContent(){
         else if(arg == "gcutoff"){
             screeningInfo.Gcutoff = parseScalar<double>(content[0]);
         }
+        else if(arg == "zdecomposition.states"){
+            screeningInfo.zdecomposition_states = parseScalar<int>(content[0]);
+        }
+        else if(arg == "zdecomposition.statelist"){
+            std::vector<arma::s64> states = parseLine<arma::s64>(content[0]);
+            screeningInfo.zdecomposition_statelist = arma::ivec(states);
+        }
         else if(arg == "spin"){
             std::string spin_string = parseWord(content[0]);
             if (spin_string == "false") {
@@ -146,6 +153,21 @@ void ScreeningConfiguration::checkContentCoherence(){
     }
     if(screeningInfo.screeningMode == "q2d_chebyshev" && screeningInfo.cheb_order <= 0){
         throw std::invalid_argument("'cheb.order' must be positive when screening.mode = q2d_chebyshev.");
+    }
+    if(screeningInfo.zdecomposition_states < 0){
+        throw std::invalid_argument("'zdecomposition.states' must not be negative.");
+    }
+    for(arma::uword i = 0; i < screeningInfo.zdecomposition_statelist.n_elem; ++i){
+        if(screeningInfo.zdecomposition_statelist(i) < 1){
+            throw std::invalid_argument("'zdecomposition.statelist' entries are 1-based exciton indices.");
+        }
+    }
+    const bool zdecomposition = screeningInfo.zdecomposition_states > 0 || !screeningInfo.zdecomposition_statelist.is_empty();
+    if(zdecomposition && screeningInfo.screeningMode != "q2d_atomic"){
+        throw std::invalid_argument("'zdecomposition.*' is a q2d_atomic diagnostic; set screening.mode = q2d_atomic.");
+    }
+    if(zdecomposition && screeningInfo.function != "exciton"){
+        throw std::invalid_argument("'zdecomposition.*' requires function = exciton.");
     }
 };
 
