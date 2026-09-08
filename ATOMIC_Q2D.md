@@ -122,13 +122,47 @@ production handles it separately.
 
 The contraction with `A^lambda` repeats the triangular basis-pair loop of
 `BShamiltonian` with the same coefficients and the same Hermitization: `-D_ij`
-above the diagonal, its conjugate below, `-Re(D_ii)` on it. The `(i,j)` and
-`(j,i)` elements therefore drop conjugate contributions into the same `(a,b)`
-entry, so each `E_ab` comes out real and the total is real. Nothing is discarded
+above the diagonal, its conjugate below, `-Re(D_ii)` on it. It indexes basis rows
+by `assembledBasis()`, the rows `BShamiltonian` actually used, because
+`BShamiltonian(subset)` accepts a caller-supplied subset or reordering of the same
+dimension. Using the default `basisStates` there instead gives a wrong `E_direct`
+whose `sum_ab E_ab` reconstruction residual is still exactly zero, so that
+reconstruction is not on its own evidence of correctness, and dimension agreement
+is never used as the check.
+
+Two guards run per state. The eigenpairs must solve the currently assembled `HBS`,
+which rejects eigenvectors left over from an earlier assembly. Without exchange the
+BSE kernel is the direct term alone, so
+
+```text
+<A|K^d|A> = <A|HBS|A> - <A|H0|A>
+```
+
+holds identically for any vector `A`, independently of how well the eigenvector
+converged; that is verified and is what fails loudly on a basis mismatch. With
+exchange the kernel is `D - X`, the identity is unavailable, and only the eigenpair
+guard applies.
+
+Because of that Hermitization the `(i,j)` and `(j,i)` elements drop conjugate
+contributions into the same `(a,b)` entry, so each `E_ab` comes out real and the
+total is real. Nothing is discarded
 by that: the imaginary column is still written, and each `E_ab` is stored complex
 so the file can carry a complex decomposition unchanged. `E_ab` is not symmetric
 in `a,b` -- `rho_c` sits on the `a` side and `rho_v` on the `b` side -- and that
 asymmetry is preserved.
+
+What the output looks like, on the coarse bilayer MoS2 check below: for the
+lowest state the Mo-plane intralayer pairs dominate at `-0.249` eV each, the
+largest interlayer pair is the Mo-Mo one across the gap at `-7.6e-4` eV, and the
+interlayer pairs together are `-2.4e-3` eV, about `0.35%` of `E_direct`. That state
+is predominantly intralayer *interaction energy*. The fifth level, requested
+explicitly through `zdecomposition.statelist`, is the opposite: about `99%` of its
+direct term is interlayer. These are contributions to the direct
+interaction expectation value and nothing more: they are not electron or hole
+layer-occupation probabilities, and reading occupations off them is not valid.
+A layer-resolved occupation would need a separate wavefunction-based diagnostic.
+The mesh used there is far from converged, so treat the split as an illustration
+of the output, not as a converged result.
 
 Enable it from the screening configuration, which already selects `q2d_atomic`:
 
@@ -147,14 +181,24 @@ and `function = exciton`. Only states actually stored by the diagonalization
 request a few states, not hundreds.
 
 Output goes to `<label>_zdecomposition.dat` in the
-`xatu_q2d_atomic_zdecomposition_v1` format: the site heights, then one block per
-exciton with its index, energy, `E_direct`, `sum_ab E_ab`, the absolute and
-relative reconstruction residual, and `|E_direct - (E_lambda - <H0>)|`, followed
-by `Nsites*Nsites` rows of `a b z_a z_b Re(E_ab) Im(E_ab)`. The last residual is
-an independent check against the diagonalized Hamiltonian and is only defined
-without exchange, where the BSE kernel is the direct term alone; with exchange it
-is written as `nan`. `test/read_zdecomposition.py` reads the file and re-checks
-the reconstruction outside XATU.
+`xatu_q2d_atomic_zdecomposition_v2` format: the site and state counts, the site
+heights, then one block per exciton with its index, energy, `E_direct`,
+`sum_ab E_ab`, the absolute and relative reconstruction residual, and
+`|E_direct - (E_lambda - <H0>)|`, followed by `Nsites*Nsites` rows of
+`a b z_a z_b Re(E_ab) Im(E_ab)`, one per ordered pair. The last residual is an
+independent check against the diagonalized Hamiltonian and is only defined without
+exchange; with exchange it is written as `nan`.
+
+`v2` adds the `states` count. Without it a file whose final state block is missing
+entirely is indistinguishable from a complete one, so the count is what lets a
+reader detect truncation. `test/read_zdecomposition.py` reads the file, rejects it
+unless both counts are declared, at least one state is present and every ordered
+`(a,b)` pair of every state has exactly one finite row, and then re-checks the
+reconstruction outside XATU. It rejects `v1` files rather than partially validating
+them; regenerate them. `test/test_read_zdecomposition.py` covers valid output,
+missing and miscounted states, truncated matrices, duplicate rows, out-of-range
+indices, non-finite values and the version policy, and can be pointed at a real
+output file to mutate it.
 
 ## Running and testing
 
@@ -228,11 +272,16 @@ The existing parser regression suite gives the same six passes and one failure
 build and this branch. The pre-existing failure is not fixed or hidden here.
 
 The z-site decomposition was checked on the toy two-plane model at one and seven
-G vectors, at zero and finite total momentum, and with the `q=0` head both active
-and disabled. In every case `sum_ab E_ab` reproduces the production direct term to
-roundoff, `E_direct` matches `E_lambda - <H0>` of the diagonalized BSE to about
+G vectors, at zero and finite total momentum, with the `q=0` head both active and
+disabled, and with a permuted BSE basis. In every case `sum_ab E_ab` reproduces
+the production direct term to roundoff, `E_direct` matches `E_lambda - <H0>` of the diagonalized BSE to about
 `1e-14` eV, and running the diagnostic leaves `HBS` and its eigenpairs bitwise
-unchanged. Two separate BSE builds of the same input agree only to about `1e-17`
+unchanged. Assembling from a permuted basis of the same dimension leaves the
+spectrum, `E_direct` and every `E_ab` unchanged to about `1e-15` relative, and
+eigenpairs of a superseded Hamiltonian are refused. Reintroducing the default-basis
+indexing in a throwaway build moves `E_direct` from `-5.29189256` to `-5.07122226`
+eV with a still-zero reconstruction residual, and the `<A|HBS|A>` identity guard
+rejects it. Two separate BSE builds of the same input agree only to about `1e-17`
 relative because the polarizability sum already depends on OpenMP scheduling; that
 is pre-existing and is not fixed or hidden here.
 
@@ -245,11 +294,31 @@ reason the polarizability sum does. That mesh is far from converged and its
 exciton energies are not production numbers; the check is on the decomposition, not on the spectrum.
 
 Running the same bilayer input through the unmodified baseline binary and through
-this branch, with the diagnostic off and then on, gives bitwise identical
-`.eigval`, `.states` and `.kwf` files and bitwise identical excitonic and
-single-particle conductivity outputs (`_ex`, `_ex_imag`, `_ex_osc`, `_sp`,
-`_sp_imag`). The gtest parser suite was not rebuilt for this change: gtest is not
-available in the environment used here.
+this branch, with the diagnostic off and then on, gives bitwise identical `.eigval`
+and `.kwf` files, bitwise identical single-particle conductivity (`_sp`,
+`_sp_imag`), and the same set of output files except for the new
+`_zdecomposition.dat`, which appears only when the diagnostic is on.
+
+`.states` and the excitonic conductivity (`_ex`, `_ex_imag`, `_ex_osc`) are **not**
+bitwise reproducible on this input, and that is pre-existing rather than an effect
+of the diagnostic: the unmodified baseline binary, run twice on identical inputs,
+differs in exactly the same files by the same order of magnitude (`1e-7` absolute
+in `.states`, which is its printed precision, and `~1e-8` relative in `_ex_osc`).
+The lowest two levels here are degenerate to about `5e-7` eV, so the eigenvector
+basis inside that subspace is not determined and the excitonic conductivity, which
+is built from the eigenvectors, inherits it. The branch-off versus branch-on
+differences sit inside that pre-existing run-to-run spread. Reproducibility of
+those two outputs is a separate pre-existing issue and is not addressed here.
+
+`test/test_read_zdecomposition.py` passes 26 checks, 23 of them on constructed
+files and 3 on mutations of the real bilayer output.
+
+The gtest parser suite in `test/tests.cpp` has *not* been run for this work. gtest
+is not installed in the environment used here, so the suite could not be built. Its
+status is therefore unknown, not passing; the previously recorded six passes and one
+failure are from earlier runs elsewhere and are not evidence about this change. It
+needs `libgtest-dev` installed and the suite actually run before anything can be
+claimed about it.
 
 These tests establish implementation agreement for the specified cases. They
 do not converge the band window, k mesh, G cutoff, BSE mesh, or Gamma prescription,

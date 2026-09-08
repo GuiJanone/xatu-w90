@@ -120,6 +120,11 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::vector<AtomicScreeningResult> atomicResults_;
         std::vector<arma::cx_mat> atomicWStack_;
         bool atomicWStackReady_ = false;
+        // Exact basis rows BShamiltonian last assembled HBS from. This is the default
+        // basisStates unless a subset or reordering was passed, and it is what any
+        // per-basis-state quantity derived from HBS must be indexed by. Empty until a
+        // successful assembly.
+        arma::imat assembledBasis_;
         // Optional z-site-pair diagnostic. Empty/zero means disabled and nothing extra is computed.
         int zDecompositionLowest_ = 0;
         arma::uvec zDecompositionList_;
@@ -342,6 +347,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         void setAtomicZDecomposition(int nLowestStates, const arma::ivec& stateList = {});
         bool atomicZDecompositionRequested() const { return zDecompositionLowest_ > 0 || !zDecompositionList_.is_empty(); }
         void computeAtomicZDecomposition(const arma::vec& eigval, const arma::cx_mat& eigvec);
+        // Basis rows the current HBS was assembled from; empty before a successful BShamiltonian.
+        const arma::imat& assembledBasis() const { return assembledBasis_; }
         const AtomicZDecomposition& atomicZDecomposition() const { return zDecomposition_; }
         void writeAtomicZDecomposition(const std::string& filename) const;
         void initializeHamiltonian();

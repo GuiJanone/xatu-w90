@@ -12,8 +12,19 @@ The `unit` task of `atomic_screening.cpp` also covers the optional z-site
 decomposition of the BSE direct term: reconstruction of the production direct
 expectation value, agreement with `E_lambda - <H0>` of the diagonalized BSE, and
 that enabling the diagnostic leaves the Hamiltonian and eigenpairs untouched.
-`read_zdecomposition.py` parses the resulting `*_zdecomposition.dat` and repeats
-the reconstruction check outside XATU.
+It also covers assembly from a reordered custom BSE basis, which has the same
+dimension as the default one but a different row-to-(v,c,k) map.
+`read_zdecomposition.py` parses the resulting `*_zdecomposition.dat`, rejects
+structurally incomplete files, and repeats the reconstruction check outside XATU;
+`test_read_zdecomposition.py` tests that reader and needs no test framework:
+
+```
+python test/test_read_zdecomposition.py [path/to/output_zdecomposition.dat]
+```
+
+The gtest suite in `tests.cpp` needs `libgtest-dev`, which is not installed in
+every development environment; when it is missing that suite cannot be built and
+its status is unknown rather than passing.
 
 To use the tests correctly, first build the library with the changes to be tested from the root of the repository:
 ```

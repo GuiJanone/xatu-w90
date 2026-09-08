@@ -239,6 +239,68 @@ static void zdecompositionCase(const xatu::SystemConfiguration& model,double cut
     x.writeAtomicZDecomposition("atomic_zdecomposition_toy.dat");
 }
 
+// BShamiltonian(customBasis) assembles from a caller-supplied row order of the same
+// dimension. A permutation is a similarity transform of HBS, so the spectrum and every
+// E_ab are invariant; only the row-to-(v,c,k) map changes. Indexing the decomposition by
+// the default basisStates instead reports a wrong E_direct whose sum_ab E_ab residual is
+// still exactly zero, so this compares against the unpermuted run and the Hamiltonian.
+static void zdecompositionReorderedBasis(const xatu::SystemConfiguration& model) {
+    auto e=excitonConfig(); auto s=screeningConfig("q2d_atomic");
+    s->screeningInfo.zdecomposition_states=1;
+    auto build=[&]{
+        std::unique_ptr<xatu::ExcitonTB> x(new xatu::ExcitonTB(model,*e,*s));
+        x->brillouinZoneMesh(3); x->initializeHamiltonian();
+        return x;
+    };
+    auto decompose=[&](xatu::ExcitonTB& x){
+        arma::vec val; arma::cx_mat vec;
+        require(arma::eig_sym(val,vec,x.HBS),"BSE diagonalization failed");
+        x.computeAtomicZDecomposition(val,vec);
+        return x.atomicZDecomposition();
+    };
+
+    auto plain=build(); plain->BShamiltonian();
+    require(arma::approx_equal(plain->assembledBasis(),plain->basisStates,"absdiff",0),
+            "the default assembly must record the default basis");
+    const auto reference=decompose(*plain);
+
+    auto shuffled=build();
+    arma::imat permuted=shuffled->basisStates;
+    require(permuted.n_rows>2,"need at least three basis states to permute");
+    permuted.swap_rows(0,1);
+    permuted.swap_rows(1,permuted.n_rows-1);
+    shuffled->BShamiltonian(permuted);
+    require(arma::approx_equal(shuffled->assembledBasis(),permuted,"absdiff",0),
+            "a custom basis was not recorded for later use");
+    require(!arma::approx_equal(shuffled->assembledBasis(),shuffled->basisStates,"absdiff",0),
+            "the permutation must actually differ from the default basis");
+    require(shuffled->assembledBasis().n_rows==plain->assembledBasis().n_rows,
+            "the permuted basis must have the same dimension, so dimension cannot be the check");
+    const auto permutedResult=decompose(*shuffled);
+
+    const double scale=std::max(std::abs(reference.Edirect(0)),1.);
+    require(std::abs(permutedResult.energies(0)-reference.energies(0))<1e-12*scale,
+            "permuting the basis changed the exciton spectrum");
+    require(std::abs(permutedResult.Edirect(0)-reference.Edirect(0))<1e-10*scale,
+            "E_direct is not invariant under a basis permutation");
+    require(rel(permutedResult.Eab[0],reference.Eab[0])<1e-10,
+            "E_ab is not invariant under a basis permutation");
+    require(permutedResult.hamiltonianResidual(0)<1e-11*std::max(1.,std::abs(permutedResult.energies(0))),
+            "E_direct disagrees with E_lambda - <H0> under a permuted basis");
+    std::cout << "reordered basis: E_direct " << std::real(reference.Edirect(0)) << " -> "
+              << std::real(permutedResult.Edirect(0)) << ", E_ab relative difference "
+              << rel(permutedResult.Eab[0],reference.Eab[0]) << std::endl;
+
+    // Eigenpairs of a superseded Hamiltonian must be refused rather than silently used.
+    arma::vec val; arma::cx_mat vec;
+    require(arma::eig_sym(val,vec,shuffled->HBS),"BSE diagonalization failed");
+    shuffled->BShamiltonian();
+    bool stale=false;
+    try { shuffled->computeAtomicZDecomposition(val,vec); }
+    catch(const std::runtime_error&) { stale=true; }
+    require(stale,"eigenpairs of a superseded Hamiltonian must be rejected");
+}
+
 static void zdecomposition() {
     xatu::SystemConfiguration model("examples/material_models/hBN.model");
     model.systemInfo.motif(0,2)=-0.7; model.systemInfo.motif(1,2)=0.7;
@@ -247,20 +309,22 @@ static void zdecomposition() {
     zdecompositionCase(model,0,{0,0,0},0.5,2);
     zdecompositionCase(model,3.0,{0.1,0.02,0},0.5,2);
     zdecompositionCase(model,3.0,{0.1,0.02,0},0,2);
+    zdecompositionReorderedBasis(model);
     // The written file must round-trip.
     std::ifstream file("atomic_zdecomposition_toy.dat");
     require(file.is_open(),"z-site decomposition output missing");
-    std::string token; arma::uword sites=0; int blocks=0, rows=0;
+    std::string token; arma::uword sites=0, declared=0; int blocks=0, rows=0;
     while (file >> token) {
         if (token=="sites") { file >> sites; }
+        else if (token=="states") { file >> declared; }
         else if (token=="z") { double idx,z; file >> idx >> z; }
         else if (token=="state") { std::string line; std::getline(file,line); ++blocks; }
         else if (token[0]=='#') { std::string line; std::getline(file,line); }
         else { double b,za,zb,re,im; file >> b >> za >> zb >> re >> im; ++rows; }
     }
-    require(sites==2 && blocks==4 && rows==static_cast<int>(4*sites*sites),
+    require(sites==2 && declared==4 && blocks==4 && rows==static_cast<int>(4*sites*sites),
             "z-site decomposition output block structure");
-    std::cout << "PASS z-site decomposition: reconstruction, Hamiltonian identity, read-only, output format\n";
+    std::cout << "PASS z-site decomposition: reconstruction, Hamiltonian identity, custom basis, read-only, output format\n";
 }
 
 int main(int argc,char** argv) {

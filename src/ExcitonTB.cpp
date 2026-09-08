@@ -4283,6 +4283,10 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
     if (!basis.is_empty()){
         basisStates = basis;
     };
+    // Any later quantity indexed by BSE basis row has to use these exact rows, not the
+    // default basisStates: a subset or a reordering has the same dimension but a different
+    // row-to-(v,c,k) map. Cleared here so a failed assembly cannot leave a stale basis behind.
+    this->assembledBasis_.reset();
 
     if (this->mode == "reciprocalspace" && (this->potential_ == "rpa" || this->exchangePotential_ == "rpa")) {
         if (this->screeningMode_ != "q2d_chebyshev" && this->screeningMode_ != "q2d_atomic" &&
@@ -4410,6 +4414,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         }
 
     }
+    this->assembledBasis_ = basisStates;
     std::cout << "Done" << std::endl;
 };
 
