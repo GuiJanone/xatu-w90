@@ -1,19 +1,21 @@
-"""Reader for xatu_q2d_atomic_zdecomposition_v2 files.
+"""Reader for xatu_q2d_atomic_zdecomposition_v3 files.
 
-The file holds E_ab(lambda) = <A^lambda|K^d_ab|A^lambda> in eV, the z-site-pair
-decomposition of the BSE direct term. Layer grouping, plotting and physical
-interpretation stay outside XATU and outside this reader; this only parses the
-file, validates that it is structurally complete, and checks the reconstruction
-sum_ab E_ab = E_direct that XATU reports.
+The file holds E_ab(lambda) = <A^lambda|K^d_ab|A^lambda> in eV, the z-plane-pair
+decomposition of the BSE direct term. a and b index the z-planes the q2d_atomic
+screening already groups atoms into, one per distinct atomic height. E_ab is an
+ordered-pair quantity and is not symmetrized. Layer grouping, degeneracy grouping,
+plotting and physical interpretation stay outside XATU and outside this reader;
+this only parses the file, validates that it is structurally complete, and checks
+the reconstruction sum_ab E_ab = E_direct that XATU reports.
 
-A file is rejected unless it declares its site and state counts, carries at least
+A file is rejected unless it declares its plane and state counts, carries at least
 one state block, and gives exactly one finite row for every ordered (a,b) pair of
-every state. `hamiltonian_residual` may be nan: XATU writes that when exchange is
-active, where the direct and exchange kernels cannot be separated.
+every state.
 
-Compatibility: v1 files, written before the `states` count existed, are rejected
-rather than partially validated, because a v1 file whose final state block is
-missing entirely is indistinguishable from a complete one. Regenerate them.
+Compatibility: v1 and v2 files are rejected rather than partially validated. v1
+predates the `states` count, so a missing final block is undetectable in it; v2
+uses `sites` rather than `planes` and carries a `hamiltonian_residual` field that
+no longer exists. Regenerate them.
 
     python test/read_zdecomposition.py <file> [tolerance]
 """
@@ -22,10 +24,10 @@ import sys
 
 import numpy as np
 
-HEADER = "xatu_q2d_atomic_zdecomposition_v2"
+HEADER = "xatu_q2d_atomic_zdecomposition_v3"
 STATE_KEYS = (
     "energy", "E_direct_re", "E_direct_im", "E_sum_re", "E_sum_im",
-    "residual_abs", "residual_rel", "hamiltonian_residual",
+    "residual_abs", "residual_rel",
 )
 
 
@@ -33,26 +35,24 @@ class InvalidFile(Exception):
     """The file is not a structurally complete decomposition."""
 
 
-def _finite(value, what, allow_nan=False):
-    if allow_nan and np.isnan(value):
-        return value
+def _finite(value, what):
     if not np.isfinite(value):
         raise InvalidFile("%s is not finite: %r" % (what, value))
     return value
 
 
-def _check_complete(state, seen, nsites, path):
+def _check_complete(state, seen, nplanes, path):
     if not seen.all():
         missing = [(int(a), int(b)) for a, b in zip(*np.nonzero(~seen))]
-        raise InvalidFile("%s: state %d is missing %d of %d site-pair rows, first %r"
-                          % (path, state["index"], len(missing), nsites * nsites, missing[0]))
+        raise InvalidFile("%s: state %d is missing %d of %d plane-pair rows, first %r"
+                          % (path, state["index"], len(missing), nplanes * nplanes, missing[0]))
 
 
 def read(path):
     """Parse and validate one file. Returns (z, states).
 
-    z is an (Nsites,) array of site heights and states a list of dicts, each
-    carrying the declared scalars plus an (Nsites, Nsites) complex "Eab".
+    z is an (Nplanes,) array of plane heights and states a list of dicts, each
+    carrying the declared scalars plus an (Nplanes, Nplanes) complex "Eab".
     Raises InvalidFile on anything incomplete, duplicated or out of range.
     """
     header = None
@@ -71,12 +71,12 @@ def read(path):
             fields = line.split()
             where = "%s:%d" % (path, number)
 
-            if fields[0] == "sites":
+            if fields[0] == "planes":
                 if nsites is not None:
-                    raise InvalidFile("%s: duplicate 'sites' count" % where)
+                    raise InvalidFile("%s: duplicate 'planes' count" % where)
                 nsites = int(fields[1])
                 if nsites < 1:
-                    raise InvalidFile("%s: 'sites' must be positive" % where)
+                    raise InvalidFile("%s: 'planes' must be positive" % where)
             elif fields[0] == "states":
                 if nstates is not None:
                     raise InvalidFile("%s: duplicate 'states' count" % where)
@@ -85,15 +85,15 @@ def read(path):
                     raise InvalidFile("%s: 'states' must be positive" % where)
             elif fields[0] == "z":
                 if nsites is None:
-                    raise InvalidFile("%s: site height before the 'sites' count" % where)
+                    raise InvalidFile("%s: plane height before the 'planes' count" % where)
                 if int(fields[1]) != len(z):
-                    raise InvalidFile("%s: site heights must be listed as 0..Nsites-1" % where)
-                z.append(_finite(float(fields[2]), "%s: site height" % where))
+                    raise InvalidFile("%s: plane heights must be listed as 0..Nplanes-1" % where)
+                z.append(_finite(float(fields[2]), "%s: plane height" % where))
             elif fields[0] == "state":
                 if nsites is None or nstates is None:
-                    raise InvalidFile("%s: state block before the 'sites'/'states' counts" % where)
+                    raise InvalidFile("%s: state block before the 'planes'/'states' counts" % where)
                 if len(z) != nsites:
-                    raise InvalidFile("%s: expected %d site heights, found %d" % (where, nsites, len(z)))
+                    raise InvalidFile("%s: expected %d plane heights, found %d" % (where, nsites, len(z)))
                 if states:
                     _check_complete(states[-1], seen[-1], nsites, path)
                 keys, values = fields[2::2], fields[3::2]
@@ -102,8 +102,7 @@ def read(path):
                                       % (where, tuple(keys), STATE_KEYS))
                 state = {"index": int(fields[1])}
                 for key, value in zip(keys, values):
-                    state[key] = _finite(float(value), "%s: %s" % (where, key),
-                                         allow_nan=key == "hamiltonian_residual")
+                    state[key] = _finite(float(value), "%s: %s" % (where, key))
                 state["Eab"] = np.zeros((nsites, nsites), dtype=complex)
                 states.append(state)
                 seen.append(np.zeros((nsites, nsites), dtype=bool))
@@ -115,14 +114,14 @@ def read(path):
                                       % (where, len(fields)))
                 a, b = int(fields[0]), int(fields[1])
                 if not (0 <= a < nsites and 0 <= b < nsites):
-                    raise InvalidFile("%s: site indices (%d,%d) outside 0..%d"
+                    raise InvalidFile("%s: plane indices (%d,%d) outside 0..%d"
                                       % (where, a, b, nsites - 1))
                 if seen[-1][a, b]:
-                    raise InvalidFile("%s: duplicate row for site pair (%d,%d) in state %d"
+                    raise InvalidFile("%s: duplicate row for plane pair (%d,%d) in state %d"
                                       % (where, a, b, states[-1]["index"]))
                 for column, expected in ((2, z[a]), (3, z[b])):
                     if not np.isclose(float(fields[column]), expected, rtol=0, atol=1e-9):
-                        raise InvalidFile("%s: z column %d disagrees with the site height table"
+                        raise InvalidFile("%s: z column %d disagrees with the plane height table"
                                           % (where, column))
                 states[-1]["Eab"][a, b] = complex(
                     _finite(float(fields[4]), "%s: Re(E_ab)" % where),
@@ -130,13 +129,13 @@ def read(path):
                 seen[-1][a, b] = True
 
     if header != HEADER:
-        raise InvalidFile("not a %s file (header %r); v1 files predate the 'states' count "
-                          "and cannot be checked for a missing final block -- regenerate them"
+        raise InvalidFile("not a %s file (header %r); v1 and v2 files use a different schema "
+                          "and are not partially validated -- regenerate them"
                           % (HEADER, header))
     if nsites is None or nstates is None:
-        raise InvalidFile("%s: missing the 'sites' or 'states' count" % path)
+        raise InvalidFile("%s: missing the 'planes' or 'states' count" % path)
     if len(z) != nsites:
-        raise InvalidFile("%s: expected %d site heights, found %d" % (path, nsites, len(z)))
+        raise InvalidFile("%s: expected %d plane heights, found %d" % (path, nsites, len(z)))
     if not states:
         raise InvalidFile("%s: no state blocks" % path)
     _check_complete(states[-1], seen[-1], nsites, path)
@@ -155,8 +154,8 @@ def main(argv):
     try:
         z, states = read(argv[1])
     except (InvalidFile, ValueError, IndexError, OSError) as error:
-        raise SystemExit("invalid z-site decomposition file: %s" % error)
-    print("sites (Angstrom): " + " ".join("%d:%.6f" % (i, zi) for i, zi in enumerate(z)))
+        raise SystemExit("invalid z-plane decomposition file: %s" % error)
+    print("planes (Angstrom): " + " ".join("%d:%.6f" % (i, zi) for i, zi in enumerate(z)))
     failures = 0
     for state in states:
         total = state["Eab"].sum()

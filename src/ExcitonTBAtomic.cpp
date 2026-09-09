@@ -385,7 +385,7 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
     }
 
     // Optional diagnostic. Same rho_c, rho_v, W, G ordering, site ordering and q=0 head as
-    // above; only the summation is regrouped so that each ordered z-site pair keeps its own
+    // above; only the summation is regrouped so that each ordered z-plane pair keeps its own
     // entry while the full G,G' local-field sum stays inside it.
     if (siteResolved != nullptr) {
         siteResolved->zeros(Nz, Nz);
@@ -412,7 +412,7 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
         }
         *siteResolved /= static_cast<std::complex<double>>(totalCells);
         if (!siteResolved->is_finite()) {
-            throw std::runtime_error("q2d_atomic BSE: non-finite z-site-resolved interaction term.");
+            throw std::runtime_error("q2d_atomic BSE: non-finite z-plane-resolved interaction term.");
         }
     }
 
@@ -420,20 +420,19 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
 };
 
 /**
- * Request the optional z-site-pair decomposition of the BSE direct term.
+ * Request the optional z-plane-pair decomposition of the BSE direct term.
  * @details Purely additive diagnostic: it changes no screening, Hamiltonian or eigenpair.
  * @param nLowestStates Decompose the lowest N exciton states. Zero selects none.
  * @param stateList Additional explicit exciton indices, 1-based as printed by xatu.
  */
-void ExcitonTB::setAtomicZDecomposition(int nLowestStates, const arma::ivec& stateList) {
-    if (nLowestStates < 0) throw std::invalid_argument("Number of z-decomposed states must not be negative.");
-    arma::uvec explicitStates(stateList.n_elem);
-    for (arma::uword i = 0; i < stateList.n_elem; ++i) {
-        if (stateList(i) < 1) throw std::invalid_argument("z-decomposition state indices are 1-based.");
-        explicitStates(i) = static_cast<arma::uword>(stateList(i) - 1);
+void ExcitonTB::setAtomicZDecomposition(const arma::ivec& states) {
+    arma::uvec selected(states.n_elem);
+    for (arma::uword i = 0; i < states.n_elem; ++i) {
+        if (states(i) < 1) throw std::invalid_argument("z-decomposition state indices are 1-based.");
+        selected(i) = static_cast<arma::uword>(states(i) - 1);
     }
-    zDecompositionLowest_ = nLowestStates;
-    zDecompositionList_ = explicitStates;
+    // Deduplicated and sorted here so the request is normalized once, not per call.
+    zDecompositionStates_ = selected.is_empty() ? selected : arma::unique(selected);
     zDecomposition_ = AtomicZDecomposition();
 }
 
@@ -443,7 +442,7 @@ void ExcitonTB::setAtomicZDecomposition(int nLowestStates, const arma::ivec& sta
  * BShamiltonian: the same pair loop, coefficients, gauge, q folding, G ordering, site ordering,
  * screened interaction stack, q=0 head and 1/totalCells normalization, and the same Hermitization
  * (K^d_{ij} = -D_{ij} above the diagonal, its conjugate below, -Re(D_{ii}) on it). Splitting the
- * z-site pair sum inside D therefore reproduces the production kernel term by term. The sign
+ * z-plane pair sum inside D therefore reproduces the production kernel term by term. The sign
  * convention is that of HBS, so a bound exciton has a negative E_direct.
  * Basis rows come from assembledBasis(), the rows BShamiltonian actually used, not from the
  * default basisStates: BShamiltonian(subset) accepts a reordering or subset of the same
@@ -462,32 +461,28 @@ void ExcitonTB::setAtomicZDecomposition(int nLowestStates, const arma::ivec& sta
  */
 void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma::cx_mat& eigvec) {
     if (!atomicZDecompositionRequested())
-        throw std::runtime_error("z-site decomposition was not requested.");
+        throw std::runtime_error("z-plane decomposition was not requested.");
     if (screeningMode_ != "q2d_atomic" || potential_ != "rpa" || mode_ != "reciprocalspace")
-        throw std::invalid_argument("z-site decomposition requires q2d_atomic with potential = rpa in reciprocalspace.");
+        throw std::invalid_argument("z-plane decomposition requires q2d_atomic with potential = rpa in reciprocalspace.");
     ensureAtomicPlanes();
     if (!atomicWStackReady_)
-        throw std::runtime_error("z-site decomposition needs the atomic W stack; run BShamiltonian first.");
+        throw std::runtime_error("z-plane decomposition needs the atomic W stack; run BShamiltonian first.");
     if (assembledBasis_.is_empty() || HBS_.is_empty())
-        throw std::runtime_error("z-site decomposition needs an assembled BSE; run BShamiltonian first.");
+        throw std::runtime_error("z-plane decomposition needs an assembled BSE; run BShamiltonian first.");
     const arma::imat& basis = assembledBasis_;
     const arma::uword basisDimBSE = basis.n_rows;
     if (HBS_.n_rows != basisDimBSE)
-        throw std::runtime_error("z-site decomposition: HBS does not match the assembled basis.");
+        throw std::runtime_error("z-plane decomposition: HBS does not match the assembled basis.");
     if (eigvec.n_rows != basisDimBSE || eigvec.n_cols == 0 || eigval.n_elem < eigvec.n_cols)
-        throw std::invalid_argument("z-site decomposition: eigenvectors do not match the assembled BSE basis.");
+        throw std::invalid_argument("z-plane decomposition: eigenvectors do not match the assembled BSE basis.");
 
-    // Requested states, deduplicated and sorted: the lowest N plus any explicit indices.
-    if (zDecompositionLowest_ > static_cast<int>(eigvec.n_cols))
-        std::cout << "z-site decomposition: only " << eigvec.n_cols << " exciton states were stored." << std::endl;
-    const arma::uword nLowest = std::min<arma::uword>(std::max(zDecompositionLowest_, 0), eigvec.n_cols);
-    arma::uvec requested = arma::join_cols(
-        nLowest > 0 ? arma::regspace<arma::uvec>(0, nLowest - 1) : arma::uvec(),
-        zDecompositionList_);
-    if (requested.is_empty()) throw std::invalid_argument("z-site decomposition: no states selected.");
-    const arma::uvec states = arma::unique(requested);
+    // Explicit 1-based indices from the input, already normalized by the setter.
+    const arma::uvec states = zDecompositionStates_;
+    if (states.is_empty()) throw std::invalid_argument("z-plane decomposition: no states selected.");
     if (states.max() >= eigvec.n_cols)
-        throw std::invalid_argument("z-site decomposition: requested exciton index beyond the stored states.");
+        throw std::invalid_argument("z-plane decomposition: requested exciton index "
+                                    + std::to_string(states.max() + 1) + " but only "
+                                    + std::to_string(eigvec.n_cols) + " states are available.");
 
     const arma::uword Nz = atomicPlaneZ_.n_elem;
     const arma::uword nStates = states.n_elem;
@@ -497,8 +492,8 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
 
     // Same triangular enumeration of BSE basis pairs as BShamiltonian.
     const uint64_t loopLength = basisDimBSE * (basisDimBSE + 1) / 2;
-    std::cout << "z-site decomposition of the BSE direct term for " << nStates
-              << " exciton state(s) over " << Nz << " atomic z-sites... " << std::flush;
+    std::cout << "z-plane decomposition of the BSE direct term for " << nStates
+              << " exciton state(s) over " << Nz << " atomic z-planes... " << std::flush;
 
     #pragma omp parallel for
     for (uint64_t n = 0; n < loopLength; n++) {
@@ -568,7 +563,6 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
     out.Esum.zeros(nStates);
     out.residual.set_size(nStates);
     out.relativeResidual.set_size(nStates);
-    out.hamiltonianResidual.set_size(nStates);
 
     for (int t = 0; t < maxThreads; ++t) {
         for (arma::uword s = 0; s < nStates; ++s) out.Eab[s] += siteLocal[t].slice(s);
@@ -589,28 +583,26 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
         const double norm = std::real(arma::cdot(a, a));
         const double scale = std::max(1.0, std::abs(eigval(states(s))));
         if (!(norm > 0.5))
-            throw std::runtime_error("z-site decomposition: exciton eigenvector is not normalized.");
+            throw std::runtime_error("z-plane decomposition: exciton eigenvector is not normalized.");
         // The eigenpairs must belong to the HBS currently assembled, not to an earlier one.
         if (arma::norm(Ha - eigval(states(s)) * a) > 1e-6 * scale)
-            throw std::runtime_error("z-site decomposition: eigenpairs do not solve the current BSE Hamiltonian; "
+            throw std::runtime_error("z-plane decomposition: eigenpairs do not solve the current BSE Hamiltonian; "
                                      "re-diagonalize after the last BShamiltonian call.");
         out.energies(s) = eigval(states(s));
         out.Esum(s) = arma::accu(out.Eab[s]);
         out.residual(s) = std::abs(out.Esum(s) - out.Edirect(s));
         out.relativeResidual(s) = out.residual(s) / std::max(std::abs(out.Edirect(s)), 1e-300);
-        const double kinetic = arma::dot(h0, arma::square(arma::abs(a)));
-        if (this->exchange) {
-            // With exchange active the BSE kernel is D - X and the two cannot be separated here.
-            out.hamiltonianResidual(s) = arma::datum::nan;
-        }
-        else {
-            out.hamiltonianResidual(s) = std::abs(out.Edirect(s) - (eigval(states(s)) - kinetic));
-            // Exact for any vector when the kernel is the direct term alone, so it does not
-            // depend on how well the eigenvector converged. This is the check that fails when
-            // a row-dependent quantity is indexed by the wrong basis map.
+        // Internal correctness assertion, not a reported quantity. Without exchange the BSE
+        // kernel is the direct term alone, so <A|K^d|A> = <A|HBS|A> - <A|H0|A> holds identically
+        // for any vector A, independently of eigenvector convergence. It is what fails when a
+        // row-dependent quantity is indexed by a basis map other than the assembled one, which
+        // the sum_ab Eab reconstruction cannot detect. With exchange the kernel is D - X, the
+        // identity is unavailable, and only the eigenpair guard above applies.
+        if (!this->exchange) {
+            const double kinetic = arma::dot(h0, arma::square(arma::abs(a)));
             const double identity = std::abs(out.Edirect(s) - (std::real(arma::cdot(a, Ha)) - kinetic));
             if (identity > 1e-8 * scale)
-                throw std::runtime_error("z-site decomposition: <A|K^d|A> disagrees with <A|HBS|A> - <A|H0|A>; "
+                throw std::runtime_error("z-plane decomposition: <A|K^d|A> disagrees with <A|HBS|A> - <A|H0|A>; "
                                          "the direct term and the Hamiltonian disagree about the BSE basis.");
         }
     }
@@ -621,38 +613,36 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
                   << ": E = " << zDecomposition_.energies(s)
                   << " eV, E_direct = " << std::real(zDecomposition_.Edirect(s))
                   << " eV, |sum_ab E_ab - E_direct| = " << zDecomposition_.residual(s)
-                  << " eV (rel. " << zDecomposition_.relativeResidual(s) << ")";
-        if (std::isfinite(zDecomposition_.hamiltonianResidual(s)))
-            std::cout << ", |E_direct - (E_lambda - <H0>)| = " << zDecomposition_.hamiltonianResidual(s) << " eV";
-        std::cout << std::endl;
+                  << " eV (rel. " << zDecomposition_.relativeResidual(s) << ")" << std::endl;
     }
 }
 
 /**
- * Write the z-site-pair decomposition of the BSE direct term.
+ * Write the z-plane-pair decomposition of the BSE direct term.
  * @details One compact block per exciton, with the site heights and the reconstruction residual,
  * for an external postprocessor to group into layers.
  */
 void ExcitonTB::writeAtomicZDecomposition(const std::string& filename) const {
     const AtomicZDecomposition& d = zDecomposition_;
-    if (d.states.is_empty()) throw std::runtime_error("No z-site decomposition to write.");
+    if (d.states.is_empty()) throw std::runtime_error("No z-plane decomposition to write.");
     std::ofstream out(filename);
-    if (!out) throw std::runtime_error("Cannot open z-site decomposition output.");
+    if (!out) throw std::runtime_error("Cannot open z-plane decomposition output.");
     out << std::setprecision(17)
-        << "# xatu_q2d_atomic_zdecomposition_v2\n"
+        << "# xatu_q2d_atomic_zdecomposition_v3\n"
         << "# E_ab(lambda) = <A^lambda|K^d_ab|A^lambda> in eV; sum_ab E_ab = E_direct\n"
         << "# K^d is the direct-interaction part of the XATU BSE Hamiltonian (K^d = -D, Hermitized\n"
         << "#   exactly as HBS), so a bound exciton has E_direct < 0\n"
-        << "# K^d_ab keeps only the z-site pair (a,b) of W_{G a,G' b}(q); the full G,G' sum stays inside\n"
-        << "# site a groups the atoms with exactly equal z, the same grouping as the q2d_atomic screening\n"
-        << "# the q=0 scalar head correction is included in the site-pair sum\n"
+        << "# K^d_ab keeps only the z-plane pair (a,b) of W_{G a,G' b}(q); the full G,G' sum stays inside\n"
+        << "# a and b index the q2d_atomic screening's own z-planes, one per distinct atomic height,\n"
+        << "#   in its order; this diagnostic introduces no grouping of its own\n"
+        << "# E_ab is an ordered pair: rho_c is on the a side, rho_v on the b side. It is NOT symmetrized\n"
+        << "# the q=0 scalar head correction is included in the plane-pair sum\n"
         << "# z in Angstrom; state indices are 1-based, matching the printed exciton spectrum\n"
-        << "# v2 adds the 'states' count so a reader can detect a truncated or missing final block\n"
+        << "# the 'states' count lets a reader detect a truncated or missing final block\n"
         << "# block: state <lambda> energy <eV> E_direct_re <> E_direct_im <> E_sum_re <> E_sum_im <>\n"
-        << "#        residual_abs <> residual_rel <> hamiltonian_residual <>\n"
-        << "#        hamiltonian_residual is nan when exchange is active, where D and X cannot be separated\n"
-        << "# then Nsites*Nsites rows: a b z_a z_b Re(E_ab) Im(E_ab), one per ordered pair\n"
-        << "sites " << d.planeZ.n_elem << "\n"
+        << "#        residual_abs <> residual_rel <>\n"
+        << "# then Nplanes*Nplanes rows: a b z_a z_b Re(E_ab) Im(E_ab), one per ordered pair\n"
+        << "planes " << d.planeZ.n_elem << "\n"
         << "states " << d.states.n_elem << "\n";
     for (arma::uword a = 0; a < d.planeZ.n_elem; ++a) out << "z " << a << " " << d.planeZ(a) << "\n";
     for (arma::uword s = 0; s < d.states.n_elem; ++s) {
@@ -660,14 +650,13 @@ void ExcitonTB::writeAtomicZDecomposition(const std::string& filename) const {
             << " energy " << d.energies(s)
             << " E_direct_re " << std::real(d.Edirect(s)) << " E_direct_im " << std::imag(d.Edirect(s))
             << " E_sum_re " << std::real(d.Esum(s)) << " E_sum_im " << std::imag(d.Esum(s))
-            << " residual_abs " << d.residual(s) << " residual_rel " << d.relativeResidual(s)
-            << " hamiltonian_residual " << d.hamiltonianResidual(s) << "\n";
+            << " residual_abs " << d.residual(s) << " residual_rel " << d.relativeResidual(s) << "\n";
         for (arma::uword a = 0; a < d.planeZ.n_elem; ++a)
             for (arma::uword b = 0; b < d.planeZ.n_elem; ++b)
                 out << a << " " << b << " " << d.planeZ(a) << " " << d.planeZ(b) << " "
                     << std::real(d.Eab[s](a, b)) << " " << std::imag(d.Eab[s](a, b)) << "\n";
     }
-    if (!out) throw std::runtime_error("Failed writing z-site decomposition output.");
+    if (!out) throw std::runtime_error("Failed writing z-plane decomposition output.");
 }
 
 }

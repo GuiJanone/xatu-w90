@@ -51,7 +51,7 @@ Source locations:
 - `src/ExcitonTBAtomic.cpp`: phase-preserving plane amplitudes, electronic RPA
   sum, q preparation, W cache, sampling, export, and BSE contraction.
 - `src/ExcitonTB.cpp`: mode dispatch and cache invalidation.
-- `src/ExcitonTBAtomic.cpp`: also the optional z-site decomposition of the direct
+- `src/ExcitonTBAtomic.cpp`: also the optional z-plane decomposition of the direct
   term and its writer; `src/ScreeningConfiguration.cpp` parses its two keys.
 
 ## Gamma and output semantics
@@ -85,7 +85,7 @@ for another gauge fail explicitly: the inherited public gauge accessor is a
 value snapshot, so changing the shared gauge pipeline requires a separate fix
 and validation. In-plane q and G are required.
 
-## Optional z-site decomposition of the BSE direct term
+## Optional z-plane decomposition of the BSE direct term
 
 This is a read-only diagnostic on top of the BSE above. It is disabled unless
 requested and changes nothing when it is off.
@@ -99,17 +99,19 @@ E_ab(lambda) = <A^lambda| K^d_ab |A^lambda>
 `K^d` is the direct-interaction part of the Bethe-Salpeter Hamiltonian exactly as
 `BShamiltonian` assembles it, `K^d_ij = -D_ij`, so a bound exciton has a negative
 `E_direct` and the sign convention is that of `HBS`. `K^d_ab` retains only the
-ordered z-site pair `(a,b)` of `W[Ga,G'b]`; the full `G,G'` local-field sum stays
+ordered z-plane pair `(a,b)` of `W[Ga,G'b]`; the full `G,G'` local-field sum stays
 inside each entry. By construction
 
 ```text
 sum_ab E_ab(lambda) = E_direct(lambda) = <A^lambda| K^d |A^lambda>
 ```
 
-Sites are the same groups of exactly equal atomic heights the screening already
-uses, in the same order. No species, layer or plane grouping is done here;
-`a`, `z_a`, `b`, `z_b` and `E_ab` are written out and everything downstream
-(layer assignment, intra/interlayer sums, plots) stays in post-processing.
+`a` and `b` index z-planes, not individual atoms: the q2d_atomic screening already
+groups atoms into one plane per distinct atomic height, and the diagnostic reuses
+that grouping and its order unchanged. It introduces no grouping rule of its own,
+and does no species or layer assignment. `a`, `z_a`, `b`, `z_b` and `E_ab` are
+written out; everything downstream (layer assignment, degeneracy grouping,
+intra/interlayer sums, plots) stays in post-processing.
 
 The decomposition reuses the production contraction rather than reproducing it.
 `atomicRPAInteractionTerm` takes an optional output matrix; on the production path
@@ -139,9 +141,10 @@ BSE kernel is the direct term alone, so
 ```
 
 holds identically for any vector `A`, independently of how well the eigenvector
-converged; that is verified and is what fails loudly on a basis mismatch. With
-exchange the kernel is `D - X`, the identity is unavailable, and only the eigenpair
-guard applies.
+converged; that is asserted internally and is what fails loudly on a basis
+mismatch. With exchange the kernel is `D - X`, the identity is unavailable, and
+only the eigenpair guard applies. Neither guard is a reported quantity: they abort
+the run rather than emit a number a reader would have to interpret.
 
 Because of that Hermitization the `(i,j)` and `(j,i)` elements drop conjugate
 contributions into the same `(a,b)` entry, so each `E_ab` comes out real and the
@@ -168,30 +171,32 @@ Enable it from the screening configuration, which already selects `q2d_atomic`:
 
 ```text
 # zdecomposition.states
-3
-# zdecomposition.statelist
-5
+1 2 3 5
 ```
 
-`zdecomposition.states` decomposes the lowest N exciton states;
-`zdecomposition.statelist` adds explicit 1-based indices, matching the printed
-spectrum. Either key alone is enough; both require `screening.mode = q2d_atomic`
-and `function = exciton`. Only states actually stored by the diagonalization
+One optional key. The values are explicit 1-based exciton indices, matching the
+printed spectrum; they are deduplicated and sorted. Absent key means the
+diagnostic is disabled and nothing extra is computed. There is no range syntax
+and no separate enable flag. It requires `screening.mode = q2d_atomic` and
+`function = exciton`, and only states actually stored by the diagonalization
 (`-n`) can be requested. The cost is roughly one extra BSE assembly pass, so
 request a few states, not hundreds.
 
 Output goes to `<label>_zdecomposition.dat` in the
-`xatu_q2d_atomic_zdecomposition_v2` format: the site and state counts, the site
+`xatu_q2d_atomic_zdecomposition_v3` format: the plane and state counts, the plane
 heights, then one block per exciton with its index, energy, `E_direct`,
-`sum_ab E_ab`, the absolute and relative reconstruction residual, and
-`|E_direct - (E_lambda - <H0>)|`, followed by `Nsites*Nsites` rows of
-`a b z_a z_b Re(E_ab) Im(E_ab)`, one per ordered pair. The last residual is an
-independent check against the diagonalized Hamiltonian and is only defined without
-exchange; with exchange it is written as `nan`.
+`sum_ab E_ab`, and the absolute and relative reconstruction residual, followed by
+`Nplanes*Nplanes` rows of `a b z_a z_b Re(E_ab) Im(E_ab)`, one per ordered pair.
 
-`v2` adds the `states` count. Without it a file whose final state block is missing
-entirely is indistinguishable from a complete one, so the count is what lets a
-reader detect truncation. `test/read_zdecomposition.py` reads the file, rejects it
+The validation of the decomposition is `sum_ab E_ab = E_direct` to numerical
+precision, and that is what the residual columns report. An earlier
+`hamiltonian_residual` column comparing `E_direct` against `E_lambda - <H0>` was
+removed: it is undefined whenever exchange is active, so it was not an always
+meaningful check. The equivalent identity is still asserted internally, where it
+can abort rather than be silently written as `nan` (see below).
+
+The `states` count lets a reader detect truncation. Without it a file whose final
+state block is missing entirely is indistinguishable from a complete one. `test/read_zdecomposition.py` reads the file, rejects it
 unless both counts are declared, at least one state is present and every ordered
 `(a,b)` pair of every state has exactly one finite row, and then re-checks the
 reconstruction outside XATU. It rejects `v1` files rather than partially validating
@@ -243,7 +248,7 @@ python test/compare_atomic_reference.py atomic_mos2.dat \
   /path/to/convergence_diagnostics reference_comparison.json
 ```
 
-The z-site decomposition runs through the ordinary binary. Add the two
+The z-plane decomposition runs through the ordinary binary. Add the two
 `zdecomposition.*` keys to a `function = exciton`, `screening.mode = q2d_atomic`
 screening file and run as usual; a small bilayer MoS2 check takes well under a
 minute on one node:
@@ -271,7 +276,7 @@ The existing parser regression suite gives the same six passes and one failure
 (`FileParsing.W90fileParsing`, Hamiltonian hashes at tests.cpp:229) on the original
 build and this branch. The pre-existing failure is not fixed or hidden here.
 
-The z-site decomposition was checked on the toy two-plane model at one and seven
+The z-plane decomposition was checked on the toy two-plane model at one and seven
 G vectors, at zero and finite total momentum, with the `q=0` head both active and
 disabled, and with a permuted BSE basis. In every case `sum_ab E_ab` reproduces
 the production direct term to roundoff, `E_direct` matches `E_lambda - <H0>` of the diagonalized BSE to about

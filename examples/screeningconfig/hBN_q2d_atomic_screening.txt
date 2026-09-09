@@ -14,3 +14,7 @@ false
 0
 # momentum
 0.2 0 0
+# Optional read-only diagnostic: explicit 1-based exciton indices.
+# Requires function = exciton. Remove the key to disable.
+# zdecomposition.states
+# 1 2

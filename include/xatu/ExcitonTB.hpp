@@ -49,18 +49,21 @@ inline int chebIndex(int iG, int iz, int Nz) {
 }
 
 /**
- * Read-only q2d_atomic diagnostic: the z-site-pair decomposition of the BSE direct term.
+ * Read-only q2d_atomic diagnostic: the z-plane-pair decomposition of the BSE direct term.
  * @details Eab[s](a,b) = <A^lambda|K^d_ab|A^lambda> in eV, where K^d is the direct-interaction
  * part of the BSE Hamiltonian exactly as BShamiltonian assembles it (K^d_ij = -D_ij, Hermitized),
- * and K^d_ab retains only the z-site pair (a,b) of the atomic screened interaction W_{Ga,G'b},
+ * and K^d_ab retains only the z-plane pair (a,b) of the atomic screened interaction W_{Ga,G'b},
  * keeping the full G,G' local-field sum. By construction sum_ab Eab = Edirect.
+ * a and b index the planes the q2d_atomic screening already groups atoms into, one per distinct
+ * atomic height; no grouping rule is introduced here. Eab is an ordered-pair quantity and is not
+ * symmetrized: rho_c sits on the a side and rho_v on the b side.
  */
 struct AtomicZDecomposition {
     // Zero-based BSE eigenstate indices that were decomposed.
     arma::uvec states;
     // Exciton eigenvalues of those states, eV.
     arma::vec energies;
-    // Heights of the atomic z-sites, Angstrom; same grouping as the screening.
+    // Heights of the atomic z-planes, Angstrom; the screening's own grouping, in its order.
     arma::vec planeZ;
     // Nz x Nz decomposition per requested state, eV.
     std::vector<arma::cx_mat> Eab;
@@ -68,11 +71,9 @@ struct AtomicZDecomposition {
     arma::cx_vec Edirect;
     // Sum over site pairs of Eab, eV.
     arma::cx_vec Esum;
-    // |Esum - Edirect| and its value relative to |Edirect|.
+    // |Esum - Edirect| and its value relative to |Edirect|. This is the validation of the
+    // decomposition: sum_ab Eab must reproduce the production direct term to numerical precision.
     arma::vec residual, relativeResidual;
-    // |Edirect - (E_lambda - <A|H0|A>)|, eV. NaN when exchange is active, since the
-    // BSE then also contains the exchange kernel and the two cannot be separated here.
-    arma::vec hamiltonianResidual;
 };
 
 class ExcitonTB : public Exciton<SystemTB> {
@@ -125,9 +126,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         // per-basis-state quantity derived from HBS must be indexed by. Empty until a
         // successful assembly.
         arma::imat assembledBasis_;
-        // Optional z-site-pair diagnostic. Empty/zero means disabled and nothing extra is computed.
-        int zDecompositionLowest_ = 0;
-        arma::uvec zDecompositionList_;
+        // Optional z-plane-pair diagnostic: zero-based exciton indices to decompose.
+        // Empty means disabled and nothing extra is computed.
+        arma::uvec zDecompositionStates_;
         AtomicZDecomposition zDecomposition_;
         uint ncell_aux_ = 10; // Number of unit cells used to compute the dielectric function
         uint nk_aux_ = ncell_aux_*ncell_aux_; // Number of k points used to compute the dielectric function
@@ -314,7 +315,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_mat atomicBareKernel(const arma::rowvec&, const arma::vec&, const arma::vec&) const;
         void buildAtomicWStack();
         void computeAtomicRegularization();
-        // The trailing pointer is the optional z-site-resolved decomposition of the returned
+        // The trailing pointer is the optional z-plane-resolved decomposition of the returned
         // scalar; it is null on the production path, which is then bit-for-bit unchanged.
         std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr);
         ChebGrid buildChebGrid();
@@ -343,9 +344,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         const arma::vec& atomicPlanePositions() const { return atomicPlaneZ_; }
         arma::cx_mat sampleAtomicScreenedInteraction(arma::uword iq, const arma::vec& z, const arma::vec& zp) const;
         void writeAtomicScreening(const std::string& filename) const;
-        // Optional z-site-pair decomposition of the BSE direct term (read-only diagnostic).
-        void setAtomicZDecomposition(int nLowestStates, const arma::ivec& stateList = {});
-        bool atomicZDecompositionRequested() const { return zDecompositionLowest_ > 0 || !zDecompositionList_.is_empty(); }
+        // Optional z-plane-pair decomposition of the BSE direct term (read-only diagnostic).
+        // states holds explicit 1-based exciton indices; empty disables the diagnostic.
+        void setAtomicZDecomposition(const arma::ivec& states);
+        bool atomicZDecompositionRequested() const { return !zDecompositionStates_.is_empty(); }
         void computeAtomicZDecomposition(const arma::vec& eigval, const arma::cx_mat& eigvec);
         // Basis rows the current HBS was assembled from; empty before a successful BShamiltonian.
         const arma::imat& assembledBasis() const { return assembledBasis_; }
