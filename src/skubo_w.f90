@@ -456,7 +456,7 @@ character(100) file_name_ex
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 ! Try to open the file only if it exists
-open(unit=10, file='../kubo_w.in', status='old', iostat=iostat_var)
+open(unit=10, file='kubo_w.in', status='old', iostat=iostat_var)
 
 if (iostat_var /= 0) then
     print *, "Error: File 'kubo_w.in' does not exist or could not be opened."
