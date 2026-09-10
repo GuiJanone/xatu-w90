@@ -1,21 +1,31 @@
-"""Reader for xatu_q2d_atomic_zdecomposition_v3 files.
+"""Reader for xatu_q2d_atomic_zdecomposition_v4 files.
 
-The file holds E_ab(lambda) = <A^lambda|K^d_ab|A^lambda> in eV, the z-plane-pair
-decomposition of the BSE direct term. a and b index the z-planes the q2d_atomic
-screening already groups atoms into, one per distinct atomic height. E_ab is an
-ordered-pair quantity and is not symmetrized. Layer grouping, degeneracy grouping,
-plotting and physical interpretation stay outside XATU and outside this reader;
-this only parses the file, validates that it is structurally complete, and checks
-the reconstruction sum_ab E_ab = E_direct that XATU reports.
+The file holds the z-plane-pair decomposition of the BSE direct term, in eV, for
+two interactions on the same exciton state:
+
+    E_ab[W] = <A^lambda|K^d_ab[W]|A^lambda>   screened atomic interaction
+    E_ab[V] = <A^lambda|K^d_ab[V]|A^lambda>   bare atomic Coulomb kernel
+
+Both use the same A^lambda, density factors, G sums, normalization, Hermitization
+and q=0 prescription, so E_ab[W] - E_ab[V] isolates the effect of screening on
+that plane pair. E_ab[V] is the bare operator's expectation value on the screened
+exciton state; it is not an exciton energy and not a binding energy, and it does
+not come from a second BSE solve.
+
+a and b index the z-planes the q2d_atomic screening already groups atoms into, one
+per distinct atomic height. E_ab is an ordered-pair quantity and is not
+symmetrized. Layer grouping, degeneracy grouping, plotting and physical
+interpretation stay outside XATU and outside this reader; this only parses the
+file, validates that it is structurally complete, and checks the reconstructions
+XATU reports.
 
 A file is rejected unless it declares its plane and state counts, carries at least
 one state block, and gives exactly one finite row for every ordered (a,b) pair of
 every state.
 
-Compatibility: v1 and v2 files are rejected rather than partially validated. v1
-predates the `states` count, so a missing final block is undetectable in it; v2
-uses `sites` rather than `planes` and carries a `hamiltonian_residual` field that
-no longer exists. Regenerate them.
+Compatibility: v1, v2 and v3 files are rejected rather than partially validated.
+They carry a different schema (v1 predates the `states` count, v2 uses `sites` and
+a `hamiltonian_residual` field, v3 has no bare-kernel columns). Regenerate them.
 
     python test/read_zdecomposition.py <file> [tolerance]
 """
@@ -24,11 +34,14 @@ import sys
 
 import numpy as np
 
-HEADER = "xatu_q2d_atomic_zdecomposition_v3"
+HEADER = "xatu_q2d_atomic_zdecomposition_v4"
 STATE_KEYS = (
-    "energy", "E_direct_re", "E_direct_im", "E_sum_re", "E_sum_im",
-    "residual_abs", "residual_rel",
+    "energy", "E_direct_W_re", "E_direct_W_im", "E_sum_W_re", "E_sum_W_im",
+    "E_sum_V_re", "E_sum_V_im", "residual_abs", "residual_rel",
 )
+# Number of whitespace-separated fields in a plane-pair row:
+# a b z_a z_b Re(E_ab_W) Im(E_ab_W) Re(E_ab_V) Im(E_ab_V)
+ROW_FIELDS = 8
 
 
 class InvalidFile(Exception):
@@ -52,7 +65,7 @@ def read(path):
     """Parse and validate one file. Returns (z, states).
 
     z is an (Nplanes,) array of plane heights and states a list of dicts, each
-    carrying the declared scalars plus an (Nplanes, Nplanes) complex "Eab".
+    carrying the declared scalars plus (Nplanes, Nplanes) complex "Eab" and "Eab_V".
     Raises InvalidFile on anything incomplete, duplicated or out of range.
     """
     header = None
@@ -104,14 +117,15 @@ def read(path):
                 for key, value in zip(keys, values):
                     state[key] = _finite(float(value), "%s: %s" % (where, key))
                 state["Eab"] = np.zeros((nsites, nsites), dtype=complex)
+                state["Eab_V"] = np.zeros((nsites, nsites), dtype=complex)
                 states.append(state)
                 seen.append(np.zeros((nsites, nsites), dtype=bool))
             else:
                 if not states:
                     raise InvalidFile("%s: matrix row before any state block" % where)
-                if len(fields) != 6:
-                    raise InvalidFile("%s: expected 6 fields in a matrix row, found %d"
-                                      % (where, len(fields)))
+                if len(fields) != ROW_FIELDS:
+                    raise InvalidFile("%s: expected %d fields in a matrix row, found %d"
+                                      % (where, ROW_FIELDS, len(fields)))
                 a, b = int(fields[0]), int(fields[1])
                 if not (0 <= a < nsites and 0 <= b < nsites):
                     raise InvalidFile("%s: plane indices (%d,%d) outside 0..%d"
@@ -124,13 +138,16 @@ def read(path):
                         raise InvalidFile("%s: z column %d disagrees with the plane height table"
                                           % (where, column))
                 states[-1]["Eab"][a, b] = complex(
-                    _finite(float(fields[4]), "%s: Re(E_ab)" % where),
-                    _finite(float(fields[5]), "%s: Im(E_ab)" % where))
+                    _finite(float(fields[4]), "%s: Re(E_ab_W)" % where),
+                    _finite(float(fields[5]), "%s: Im(E_ab_W)" % where))
+                states[-1]["Eab_V"][a, b] = complex(
+                    _finite(float(fields[6]), "%s: Re(E_ab_V)" % where),
+                    _finite(float(fields[7]), "%s: Im(E_ab_V)" % where))
                 seen[-1][a, b] = True
 
     if header != HEADER:
-        raise InvalidFile("not a %s file (header %r); v1 and v2 files use a different schema "
-                          "and are not partially validated -- regenerate them"
+        raise InvalidFile("not a %s file (header %r); v1, v2 and v3 files use a different "
+                          "schema and are not partially validated -- regenerate them"
                           % (HEADER, header))
     if nsites is None or nstates is None:
         raise InvalidFile("%s: missing the 'planes' or 'states' count" % path)
@@ -159,21 +176,37 @@ def main(argv):
     failures = 0
     for state in states:
         total = state["Eab"].sum()
-        direct = state["E_direct_re"] + 1j * state["E_direct_im"]
+        direct = state["E_direct_W_re"] + 1j * state["E_direct_W_im"]
+        bare_total = state["Eab_V"].sum()
+        bare_declared = state["E_sum_V_re"] + 1j * state["E_sum_V_im"]
         residual = abs(total - direct)
         relative = residual / max(abs(direct), np.finfo(float).tiny)
+        # sum_ab (E_ab[W] - E_ab[V]) must equal E_sum_W - E_sum_V; with both sums taken from
+        # the same rows this is an arithmetic identity, so check the declared totals instead.
+        bare_residual = abs(bare_total - bare_declared)
+        bare_relative = bare_residual / max(abs(bare_declared), np.finfo(float).tiny)
+        delta = total - bare_total
+        declared_delta = direct - bare_declared
+        delta_residual = abs(delta - declared_delta)
         imaginary = abs(total.imag)
-        ok = relative <= tolerance and imaginary <= tolerance * max(abs(direct), 1.0)
+        ok = (relative <= tolerance and bare_relative <= tolerance
+              and imaginary <= tolerance * max(abs(direct), 1.0)
+              and delta_residual <= tolerance * max(abs(declared_delta), 1.0))
         failures += not ok
         print(
-            "state %d  E = %.9f eV  E_direct = %.9f eV  |sum_ab E_ab - E_direct| = %.3e "
-            "(rel %.3e)  |Im sum_ab E_ab| = %.3e  %s"
-            % (state["index"], state["energy"], direct.real, residual, relative,
-               imaginary, "ok" if ok else "FAILED")
+            "state %d  E = %.9f eV  E_direct[W] = %.9f eV  E_sum[V] = %.9f eV  "
+            "delta = %.9f eV\n"
+            "          |sum E_ab[W] - E_direct[W]| = %.3e (rel %.3e)  "
+            "|sum E_ab[V] - E_sum[V]| = %.3e (rel %.3e)\n"
+            "          |sum delta - declared delta| = %.3e  |Im sum E_ab[W]| = %.3e  %s"
+            % (state["index"], state["energy"], direct.real, bare_declared.real,
+               declared_delta.real, residual, relative, bare_residual, bare_relative,
+               delta_residual, imaginary, "ok" if ok else "FAILED")
         )
     if failures:
-        raise SystemExit("%d state(s) failed the reconstruction check" % failures)
-    print("all %d state(s) reconstruct the direct term within %g" % (len(states), tolerance))
+        raise SystemExit("%d state(s) failed a reconstruction check" % failures)
+    print("all %d state(s) reconstruct both the screened and bare direct terms within %g"
+          % (len(states), tolerance))
 
 
 if __name__ == "__main__":

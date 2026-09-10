@@ -182,21 +182,49 @@ and no separate enable flag. It requires `screening.mode = q2d_atomic` and
 (`-n`) can be requested. The cost is roughly one extra BSE assembly pass, so
 request a few states, not hundreds.
 
+Each row carries the same quantity for two interactions. `W` is the screened
+atomic interaction `W[Ga,G'b](q)`; `V` is the bare atomic Coulomb kernel
+`delta_{G,G'} v_G(q; z_a, z_b)`, which is the `B` matrix the screening solve
+already builds. Both are contracted with the **same** exciton eigenvector, the
+same plane-resolved density factors, the same `G` sums, normalization,
+Hermitization and `q=0` prescription, so
+
+```text
+Delta E_ab = E_ab[W] - E_ab[V]
+```
+
+isolates the effect of screening on that plane pair. `V` is **not** a second BSE
+solve: reusing `A^lambda` is the whole point, since re-diagonalizing with `V`
+would change the eigenvector and mix a wavefunction change into the difference.
+`E_sum_V` is therefore the bare operator's expectation value on the screened
+exciton state. It is not an exciton energy and not a binding energy.
+
+The `q=0` treatment is shared by construction. `averageAtomicHead` returns
+`c*bareFactor + a^T R a`, so the bare head is the same call with `R` zeroed, at
+the same `q0`, interval and prefactor. Neither head can drift from the other.
+
 Output goes to `<label>_zdecomposition.dat` in the
-`xatu_q2d_atomic_zdecomposition_v3` format: the plane and state counts, the plane
-heights, then one block per exciton with its index, energy, `E_direct`,
-`sum_ab E_ab`, and the absolute and relative reconstruction residual, followed by
-`Nplanes*Nplanes` rows of `a b z_a z_b Re(E_ab) Im(E_ab)`, one per ordered pair.
+`xatu_q2d_atomic_zdecomposition_v4` format: the plane and state counts, the plane
+heights, then one block per exciton with its index, energy, `E_direct_W`,
+`E_sum_W`, `E_sum_V`, and the absolute and relative reconstruction residual,
+followed by `Nplanes*Nplanes` rows of
+`a b z_a z_b Re(E_ab_W) Im(E_ab_W) Re(E_ab_V) Im(E_ab_V)`, one per ordered pair.
+`Delta E_ab` is deliberately not stored: it is exactly the difference of two
+columns already present, so it belongs in post-processing.
 
 The validation of the decomposition is `sum_ab E_ab = E_direct` to numerical
-precision, and that is what the residual columns report. An earlier
+precision, and that is what the residual columns report. The bare side is checked
+the same way and by the same construction: `E_sum_V` comes from the plane-resolved
+matrices while `E_direct_V` comes from an independent scalar contraction, and they
+must agree or the run aborts. An earlier
 `hamiltonian_residual` column comparing `E_direct` against `E_lambda - <H0>` was
 removed: it is undefined whenever exchange is active, so it was not an always
 meaningful check. The equivalent identity is still asserted internally, where it
 can abort rather than be silently written as `nan` (see below).
 
 The `states` count lets a reader detect truncation. Without it a file whose final
-state block is missing entirely is indistinguishable from a complete one. `test/read_zdecomposition.py` reads the file, rejects it
+state block is missing entirely is indistinguishable from a complete one.
+Versions `v1` to `v3` are rejected by the reader rather than partially validated. `test/read_zdecomposition.py` reads the file, rejects it
 unless both counts are declared, at least one state is present and every ordered
 `(a,b)` pair of every state has exactly one finite row, and then re-checks the
 reconstruction outside XATU. It rejects `v1` files rather than partially validating
@@ -278,8 +306,11 @@ build and this branch. The pre-existing failure is not fixed or hidden here.
 
 The z-plane decomposition was checked on the toy two-plane model at one and seven
 G vectors, at zero and finite total momentum, with the `q=0` head both active and
-disabled, and with a permuted BSE basis. In every case `sum_ab E_ab` reproduces
-the production direct term to roundoff, `E_direct` matches `E_lambda - <H0>` of the diagonalized BSE to about
+disabled, and with a permuted BSE basis. Adding the bare-kernel columns left the
+screened side bit-for-bit identical: across three states of the toy model every
+`E_ab[W]` entry and every `W` scalar differ from the previous version by exactly
+zero. In every case `sum_ab E_ab` reproduces the production direct term to
+roundoff, `E_direct` matches `E_lambda - <H0>` of the diagonalized BSE to about
 `1e-14` eV, and running the diagnostic leaves `HBS` and its eigenpairs bitwise
 unchanged. Assembling from a permuted basis of the same dimension leaves the
 spectrum, `E_direct` and every `E_ab` unchanged to about `1e-15` relative, and

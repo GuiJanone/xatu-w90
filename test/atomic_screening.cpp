@@ -227,11 +227,25 @@ static void zdecompositionCase(const xatu::SystemConfiguration& model,double cut
         require(std::abs(std::imag(d.Esum(i)))<1e-12*scale,"summed direct expectation value is not real");
         require(std::abs(std::imag(d.Edirect(i)))<1e-12*scale,"production direct expectation value is not real");
         require(std::abs(d.energies(i)-val(d.states(i)))<1e-15,"reported exciton energy");
+        // Bare-kernel diagnostic: same shape, its own independent scalar/matrix agreement.
+        const double bareScale=std::max(std::abs(d.Edirect_V(i)),1e-12);
+        require(d.Eab_V[i].n_rows==expectedSites && d.Eab_V[i].n_cols==expectedSites,"E_ab[V] dimensions");
+        require(std::abs(arma::accu(d.Eab_V[i])-d.Esum_V(i))<1e-13*bareScale,
+                "stored E_ab[V] do not sum to the reported bare total");
+        require(std::abs(d.Esum_V(i)-d.Edirect_V(i))<1e-11*bareScale,
+                "sum_ab E_ab[V] does not reproduce the scalar bare contraction");
+        require(std::abs(std::imag(d.Esum_V(i)))<1e-12*bareScale,"summed bare expectation value is not real");
+        // sum_ab (E_ab[W]-E_ab[V]) must equal the difference of the two totals.
+        require(std::abs(arma::accu(d.Eab[i]-d.Eab_V[i])-(d.Esum(i)-d.Esum_V(i)))
+                <1e-12*std::max(scale,bareScale),
+                "plane-resolved screening difference does not match the total difference");
     }
     std::cout << "zdecomposition Gc=" << cutoff << " Q=" << arma::norm(Q) << " percentage=" << percentage
               << " planes=" << d.planeZ.n_elem
               << " E1=" << d.energies(0) << " E_direct1=" << std::real(d.Edirect(0))
-              << " residual=" << d.residual(0) << " (rel " << d.relativeResidual(0) << ")" << std::endl;
+              << " residual=" << d.residual(0) << " (rel " << d.relativeResidual(0) << ")"
+              << " E_sum_V1=" << std::real(d.Esum_V(0))
+              << " delta1=" << std::real(d.Esum(0)-d.Esum_V(0)) << std::endl;
     x.writeAtomicZDecomposition("atomic_zdecomposition_toy.dat");
 }
 
@@ -316,7 +330,7 @@ static void zdecomposition() {
         else if (token=="z") { double idx,z; file >> idx >> z; }
         else if (token=="state") { std::string line; std::getline(file,line); ++blocks; }
         else if (token[0]=='#') { std::string line; std::getline(file,line); }
-        else { double b,za,zb,re,im; file >> b >> za >> zb >> re >> im; ++rows; }
+        else { double b,za,zb,rw,iw,rv,iv; file >> b >> za >> zb >> rw >> iw >> rv >> iv; ++rows; }
     }
     require(sites==2 && declared==4 && blocks==4 && rows==static_cast<int>(4*sites*sites),
             "z-plane decomposition output block structure");

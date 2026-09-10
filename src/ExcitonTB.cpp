@@ -1171,6 +1171,7 @@ const ChebGrid& ExcitonTB::ensureChebGrid() {
 
 void ExcitonTB::invalidateChebyshevWCache() {
     this->atomicWStack_.clear();
+    this->atomicVStack_.clear();
     this->atomicWStackReady_ = false;
     this->atomicResults_.clear();
     this->chebWStack_.clear();

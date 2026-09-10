@@ -65,12 +65,20 @@ struct AtomicZDecomposition {
     arma::vec energies;
     // Heights of the atomic z-planes, Angstrom; the screening's own grouping, in its order.
     arma::vec planeZ;
-    // Nz x Nz decomposition per requested state, eV.
+    // Nz x Nz decomposition per requested state, eV, with the screened interaction W.
     std::vector<arma::cx_mat> Eab;
+    // The same decomposition with the bare atomic Coulomb kernel V in place of W, eV.
+    // Same A^lambda, same density factors, same G sums, same Hermitization, same q=0
+    // prescription: only the interaction matrix differs, so Eab - Eab_V isolates screening.
+    // This is an expectation value of the bare operator on the screened exciton state.
+    // It is NOT an exciton energy, a binding energy, or the result of a second BSE.
+    std::vector<arma::cx_mat> Eab_V;
     // Direct expectation value from the production scalar contraction, eV.
     arma::cx_vec Edirect;
-    // Sum over site pairs of Eab, eV.
-    arma::cx_vec Esum;
+    // Bare-kernel counterpart, from an independent scalar contraction, eV.
+    arma::cx_vec Edirect_V;
+    // Sum over plane pairs of Eab and of Eab_V, eV.
+    arma::cx_vec Esum, Esum_V;
     // |Esum - Edirect| and its value relative to |Edirect|. This is the validation of the
     // decomposition: sum_ab Eab must reproduce the production direct term to numerical precision.
     arma::vec residual, relativeResidual;
@@ -120,6 +128,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::uvec atomPlaneIndex_;
         std::vector<AtomicScreeningResult> atomicResults_;
         std::vector<arma::cx_mat> atomicWStack_;
+        // Bare atomic Coulomb kernel at the same q points, kept alongside W so the diagnostic
+        // can contract with it without a second screening solve. Filled by buildAtomicWStack.
+        std::vector<arma::cx_mat> atomicVStack_;
         bool atomicWStackReady_ = false;
         // Exact basis rows BShamiltonian last assembled HBS from. This is the default
         // basisStates unless a subset or reordering was passed, and it is what any
@@ -149,6 +160,9 @@ class ExcitonTB : public Exciton<SystemTB> {
 
         double percentage_ = 0; // Percentage of norm of k0, where k0 is the k point in the BZ mesh closer to the origin, for regularization
         double W00_at_0_ = 0.0;
+        // Bare counterpart of the scalar q=0 head, same prescription with the screening
+        // correction removed, so the diagnostic's q=0 convention cannot drift from W's.
+        double V00_at_0_ = 0.0;
         arma::rowvec q0_ = {0.2, 0.0, 0.0};
         bool isotropic_ = false; // Is system isotropic
 
@@ -315,9 +329,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_mat atomicBareKernel(const arma::rowvec&, const arma::vec&, const arma::vec&) const;
         void buildAtomicWStack();
         void computeAtomicRegularization();
-        // The trailing pointer is the optional z-plane-resolved decomposition of the returned
-        // scalar; it is null on the production path, which is then bit-for-bit unchanged.
-        std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr);
+        // The trailing pointers are optional diagnostic outputs: the z-plane-resolved
+        // decomposition of the returned screened scalar, and the bare-kernel counterparts of
+        // both. All are null on the production path, which is then bit-for-bit unchanged.
+        std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr, arma::cx_mat* bareResolved = nullptr, std::complex<double>* bareTerm = nullptr);
         ChebGrid buildChebGrid();
         void validateChebGrid(const ChebGrid&) const;
         arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
