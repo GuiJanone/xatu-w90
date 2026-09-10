@@ -335,6 +335,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> compute_2D_DielectricMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&);
         std::complex<double> compute_quasi2D_DielectricMatrixElement(const arma::rowvec &G, const arma::rowvec &G2, const arma::rowvec &q, const double);
         void ensureAtomicPlanes();
+        // Shared by both z-resolved density factors; see the definition for w(a).
+        arma::cx_vec blochAtomOrbitalAmplitudes(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, bool) const;
         arma::cx_vec blochAtomicDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, bool applyGaugeConversion = true) const;
         arma::cx_mat computeAtomicPolarizability(const arma::rowvec&);
         AtomicScreeningResult computeAtomicAtQ(const arma::rowvec&);

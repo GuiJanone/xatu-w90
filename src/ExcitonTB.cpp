@@ -2341,15 +2341,21 @@ void ExcitonTB::validateChebGrid(const ChebGrid& grid) const {
     }
 }
 
-arma::cx_vec ExcitonTB::blochChebyshevDensityFactor(const arma::cx_vec& coefs1,
-                                                    const arma::rowvec& k_coefs1,
-                                                    const arma::cx_vec& coefs2,
-                                                    const arma::rowvec& k_coefs2,
-                                                    const arma::rowvec& phase_k1,
-                                                    const arma::rowvec& phase_k2,
-                                                    const arma::rowvec& G,
-                                                    const ChebGrid& grid,
-                                                    bool applyGaugeConversion) const {
+/**
+ * Per-centre Bloch orbital amplitude, shared by both z-resolved density factors.
+ * @details w(a) = [ sum_{alpha in a} conj(c1(alpha)) c2(alpha) ] exp(-i (phase_k1 - phase_k2 + G) . t_a).
+ * The atomic backend scatters w onto planes and the Chebyshev backend spreads it over
+ * nodes; everything before that final factor is identical, and is here.
+ * @return Vector of length natoms.
+ */
+arma::cx_vec ExcitonTB::blochAtomOrbitalAmplitudes(const arma::cx_vec& coefs1,
+                                                   const arma::rowvec& k_coefs1,
+                                                   const arma::cx_vec& coefs2,
+                                                   const arma::rowvec& k_coefs2,
+                                                   const arma::rowvec& phase_k1,
+                                                   const arma::rowvec& phase_k2,
+                                                   const arma::rowvec& G,
+                                                   bool applyGaugeConversion) const {
     std::complex<double> imag(0, 1);
     arma::cx_vec c1 = coefs1;
     arma::cx_vec c2 = coefs2;
@@ -2359,7 +2365,7 @@ arma::cx_vec ExcitonTB::blochChebyshevDensityFactor(const arma::cx_vec& coefs1,
         c2 = this->system_->latticeToAtomicGauge(coefs2, k_coefs2);
     }
 
-    arma::cx_vec density(grid.Nz, arma::fill::zeros);
+    arma::cx_vec amplitudes(this->system->natoms);
     int index_min = 0;
     int index_max = -1;
 
@@ -2374,11 +2380,33 @@ arma::cx_vec ExcitonTB::blochChebyshevDensityFactor(const arma::cx_vec& coefs1,
         }
 
         std::complex<double> phase = std::exp(-imag * arma::dot(phase_k1 - phase_k2 + G, atomPosition));
-        for (int iz = 0; iz < grid.Nz; ++iz) {
-            density(iz) += orbital_sum * phase * grid.atomDelta(a, iz);
-        }
+        amplitudes(a) = orbital_sum * phase;
 
         index_min = index_max + 1;
+    }
+
+    return amplitudes;
+}
+
+arma::cx_vec ExcitonTB::blochChebyshevDensityFactor(const arma::cx_vec& coefs1,
+                                                    const arma::rowvec& k_coefs1,
+                                                    const arma::cx_vec& coefs2,
+                                                    const arma::rowvec& k_coefs2,
+                                                    const arma::rowvec& phase_k1,
+                                                    const arma::rowvec& phase_k2,
+                                                    const arma::rowvec& G,
+                                                    const ChebGrid& grid,
+                                                    bool applyGaugeConversion) const {
+    const arma::cx_vec w = blochAtomOrbitalAmplitudes(coefs1, k_coefs1, coefs2, k_coefs2,
+                                                      phase_k1, phase_k2, G, applyGaugeConversion);
+    arma::cx_vec density(grid.Nz, arma::fill::zeros);
+    // Spread each centre over the nodes. Kept as an explicit loop rather than a matrix
+    // product so the accumulation order over a, and the w(a)*atomDelta product order,
+    // are exactly what they were.
+    for (int a = 0; a < this->system->natoms; ++a) {
+        for (int iz = 0; iz < grid.Nz; ++iz) {
+            density(iz) += w(a) * grid.atomDelta(a, iz);
+        }
     }
 
     return density;

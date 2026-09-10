@@ -218,33 +218,14 @@ arma::cx_vec ExcitonTB::blochAtomicDensityFactor(const arma::cx_vec& coefs1,
                                                     const arma::rowvec& phase_k2,
                                                     const arma::rowvec& G,
                                                     bool applyGaugeConversion) const {
-    std::complex<double> imag(0, 1);
-    arma::cx_vec c1 = coefs1;
-    arma::cx_vec c2 = coefs2;
-
-    if (applyGaugeConversion && this->gauge == "atomic") {
-        c1 = this->system_->latticeToAtomicGauge(coefs1, k_coefs1);
-        c2 = this->system_->latticeToAtomicGauge(coefs2, k_coefs2);
-    }
-
+    const arma::cx_vec w = blochAtomOrbitalAmplitudes(coefs1, k_coefs1, coefs2, k_coefs2,
+                                                      phase_k1, phase_k2, G, applyGaugeConversion);
     arma::cx_vec density(atomicPlaneZ_.n_elem, arma::fill::zeros);
-    int index_min = 0;
-    int index_max = -1;
-
+    // Scatter each centre onto its plane, in the original order over a. Deliberately not a
+    // matrix product: that would turn an O(natoms) scatter into O(natoms*Nplanes) inside
+    // the hot BSE pair loop for nothing.
     for (int a = 0; a < this->system->natoms; ++a) {
-        int species = this->system->motif.row(a)(3);
-        arma::rowvec atomPosition = this->system->motif.row(a).subvec(0, 2);
-        index_max += this->system->orbitals(species);
-
-        std::complex<double> orbital_sum = 0.0;
-        for (int alpha = index_min; alpha <= index_max; ++alpha) {
-            orbital_sum += std::conj(c1(alpha)) * c2(alpha);
-        }
-
-        std::complex<double> phase = std::exp(-imag * arma::dot(phase_k1 - phase_k2 + G, atomPosition));
-        density(atomPlaneIndex_(a)) += orbital_sum * phase;
-
-        index_min = index_max + 1;
+        density(atomPlaneIndex_(a)) += w(a);
     }
 
     return density;
