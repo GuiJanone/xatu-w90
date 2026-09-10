@@ -67,6 +67,49 @@ static void algebra() {
     std::cout << "PASS algebra, complex local fields, vacuum, permutation, translation, Gamma, averaging, singular rejection\n";
 }
 
+// The point of extracting the grid: it can now be built and checked from a bare vector of
+// heights, with no ExcitonTB, no configuration and no system.
+static void chebyshevGrid() {
+    const arma::vec z={-1.2,-0.4,0.0,0.4,1.2};
+    for (int Nz : {4,16,31}) {
+        const xatu::ChebGrid grid=xatu::makeChebGrid(z,Nz,-2.0,2.0);
+        require(grid.Nz==Nz && grid.zmin==-2.0 && grid.zmax==2.0,"grid interval and order");
+        require(grid.x_nodes.n_elem==(arma::uword)Nz && grid.z_nodes.n_elem==(arma::uword)Nz,"node counts");
+        require(grid.C.n_rows==(arma::uword)Nz && grid.Cinv.n_rows==(arma::uword)Nz,"Chebyshev matrix size");
+        require(grid.atomChebEval.n_rows==z.n_elem && grid.atomDelta.n_rows==z.n_elem,"per-centre rows");
+        require(grid.z_nodes.min()>=grid.zmin && grid.z_nodes.max()<=grid.zmax,"nodes inside the interval");
+        require(rel(arma::cx_mat(grid.C*grid.Cinv,arma::mat(Nz,Nz,arma::fill::zeros)),
+                    arma::cx_mat(arma::eye<arma::mat>(Nz,Nz),arma::mat(Nz,Nz,arma::fill::zeros)))<1e-10,
+                "Cinv is not the inverse of C");
+
+        // Eq.(1.16): sum_j w(j) atomDelta(a,j) C(j,n) == atomChebEval(a,n).
+        double worst=0;
+        for (arma::uword a=0;a<z.n_elem;++a)
+            for (int n=0;n<Nz;++n) {
+                double reconstructed=0;
+                for (int j=0;j<Nz;++j) reconstructed+=grid.weights(j)*grid.atomDelta(a,j)*grid.C(j,n);
+                worst=std::max(worst,std::abs(reconstructed-grid.atomChebEval(a,n)));
+            }
+        require(worst<1e-10,"Eq.(1.16) collocation identity");
+        // The shipped validator must agree that this grid is sound.
+        xatu::validateChebGrid(grid,z);
+        std::cout << "  cheb grid Nz=" << Nz << " max Eq.(1.16) error " << worst << std::endl;
+    }
+
+    // Rejections: the free function guards its own preconditions.
+    auto rejects=[&](const char* what,const arma::vec& zz,int Nz,double lo,double hi) {
+        bool threw=false;
+        try { xatu::makeChebGrid(zz,Nz,lo,hi); } catch(const std::exception&) { threw=true; }
+        require(threw,what);
+    };
+    rejects("non-positive order must be rejected",z,0,-2.0,2.0);
+    rejects("empty interval must be rejected",z,8,2.0,2.0);
+    rejects("inverted interval must be rejected",z,8,2.0,-2.0);
+    rejects("a centre outside the interval must be rejected",z,8,-1.0,1.0);
+    rejects("empty height list must be rejected",arma::vec{},8,-2.0,2.0);
+    std::cout << "PASS Chebyshev grid construction, Eq.(1.16) and precondition guards\n";
+}
+
 static std::unique_ptr<xatu::ExcitonConfiguration> excitonConfig() {
     std::unique_ptr<xatu::ExcitonConfiguration> e(new xatu::ExcitonConfiguration("examples/excitonconfig/hBN_spinless.txt"));
     e->excitonInfo.ncell=3;
@@ -419,7 +462,7 @@ static void bench(const std::string& directory) {
 int main(int argc,char** argv) {
     try {
         const std::string task=argc>1?argv[1]:"unit";
-        if(task=="unit") { algebra(); small(); chebyshevLifecycle(); zdecomposition(); }
+        if(task=="unit") { algebra(); chebyshevGrid(); small(); chebyshevLifecycle(); zdecomposition(); }
         else if(task=="bench" && argc==3) { bench(argv[2]); }
         else if(task=="mos2" && argc==5) {
             xatu::Wannier90Configuration model(argv[2],std::stoi(argv[3]));

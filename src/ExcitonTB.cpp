@@ -2204,104 +2204,42 @@ ChebGrid ExcitonTB::buildChebGrid() {
         throw std::runtime_error("Chebyshev order must be positive for q2d_chebyshev screening.");
     }
 
-    ChebGrid grid;
-    grid.Nz = this->cheb_order_;
-
     arma::vec atom_z = this->system->motif.col(2);
     double z_atom_min = atom_z.min();
     double z_atom_max = atom_z.max();
     const double thickness = z_atom_max - z_atom_min;
 
+    double zmin, zmax;
     if (this->cheb_zmin_set_) {
-        grid.zmin = this->cheb_zmin_;
+        zmin = this->cheb_zmin_;
     }
     else if (std::abs(thickness) < 1E-12) {
-        grid.zmin = z_atom_min - this->cheb_margin_;
+        zmin = z_atom_min - this->cheb_margin_;
     }
     else {
-        grid.zmin = z_atom_min - this->cheb_margin_;
+        zmin = z_atom_min - this->cheb_margin_;
     }
 
     if (this->cheb_zmax_set_) {
-        grid.zmax = this->cheb_zmax_;
+        zmax = this->cheb_zmax_;
     }
     else if (std::abs(thickness) < 1E-12) {
-        grid.zmax = z_atom_max + this->cheb_margin_;
+        zmax = z_atom_max + this->cheb_margin_;
     }
     else {
-        grid.zmax = z_atom_max + this->cheb_margin_;
+        zmax = z_atom_max + this->cheb_margin_;
     }
 
-    if (!(grid.zmax > grid.zmin)) {
+    if (!(zmax > zmin)) {
         throw std::runtime_error("Invalid Chebyshev interval: zmax must be greater than zmin.");
     }
 
-    if (z_atom_min < grid.zmin - 1E-10 || z_atom_max > grid.zmax + 1E-10) {
+    if (z_atom_min < zmin - 1E-10 || z_atom_max > zmax + 1E-10) {
         throw std::runtime_error("Atomic z positions must lie inside the Chebyshev interval.");
     }
 
-    const int Nz = grid.Nz;
-    grid.x_nodes.set_size(Nz);
-    grid.z_nodes.set_size(Nz);
-    grid.weights.set_size(Nz);
-    grid.C.set_size(Nz, Nz);
-
-    for (int j = 0; j < Nz; ++j) {
-        double x = std::cos(PI * (j + 0.5) / Nz);
-        grid.x_nodes(j) = x;
-        grid.z_nodes(j) = 0.5 * (grid.zmax + grid.zmin) + 0.5 * (grid.zmax - grid.zmin) * x;
-
-        double theta = std::acos(x);
-        for (int n = 0; n < Nz; ++n) {
-            grid.C(j, n) = std::cos(n * theta);
-        }
-    }
-
-    grid.Cinv = arma::inv(grid.C);
-
-    arma::vec moments(Nz, arma::fill::zeros);
-    const double zscale = 0.5 * (grid.zmax - grid.zmin);
-    for (int n = 0; n < Nz; ++n) {
-        if (n == 0) {
-            moments(n) = 2.0 * zscale;
-        }
-        else if (n % 2 == 0) {
-            moments(n) = 2.0 * zscale / (1.0 - n * n);
-        }
-        else {
-            moments(n) = 0.0;
-        }
-    }
-    grid.weights = arma::solve(grid.C.t(), moments);
-
-    const int natoms = this->system->natoms;
-    grid.atomChebEval.set_size(natoms, Nz);
-    grid.atomDelta.set_size(natoms, Nz);
-
-    for (int a = 0; a < natoms; ++a) {
-        double z = this->system->motif.row(a)(2);
-        double x = (2.0 * z - (grid.zmax + grid.zmin)) / (grid.zmax - grid.zmin);
-        x = std::max(-1.0, std::min(1.0, x));
-        double theta = std::acos(x);
-
-        for (int n = 0; n < Nz; ++n) {
-            grid.atomChebEval(a, n) = std::cos(n * theta);
-        }
-
-        for (int j = 0; j < Nz; ++j) {
-            if (std::abs(grid.weights(j)) < 1E-14) {
-                throw std::runtime_error("Chebyshev quadrature weight is too close to zero.");
-            }
-
-            double delta = 0.0;
-            for (int n = 0; n < Nz; ++n) {
-                delta += grid.atomChebEval(a, n) * grid.Cinv(n, j);
-            }
-            grid.atomDelta(a, j) = delta / grid.weights(j);
-        }
-    }
-
-    this->validateChebGrid(grid);
+    const ChebGrid grid = makeChebGrid(atom_z, this->cheb_order_, zmin, zmax);
+    validateChebGrid(grid, atom_z);
     this->chebGrid_ = grid;
     this->invalidateScreeningCaches();
 
@@ -2309,36 +2247,6 @@ ChebGrid ExcitonTB::buildChebGrid() {
               << ", zmax = " << grid.zmax << ", Nz = " << grid.Nz << std::endl;
 
     return grid;
-}
-
-void ExcitonTB::validateChebGrid(const ChebGrid& grid) const {
-    const int natoms = this->system->natoms;
-    double max_error = 0.0;
-
-    for (int a = 0; a < natoms; ++a) {
-        for (int n = 0; n < grid.Nz; ++n) {
-            double reconstructed = 0.0;
-            for (int j = 0; j < grid.Nz; ++j) {
-                reconstructed += grid.weights(j) * grid.atomDelta(a, j) * grid.C(j, n);
-            }
-
-            double exact = grid.atomChebEval(a, n);
-            double error = std::abs(reconstructed - exact);
-            max_error = std::max(max_error, error);
-
-            if (n <= 2 && error > 1E-6) {
-                throw std::runtime_error("Catastrophic atomDelta validation error for a low-order Chebyshev polynomial.");
-            }
-            if (error > 1E-8) {
-                std::cout << "Warning: atomDelta Chebyshev polynomial validation error for atom "
-                          << a << ", order " << n << " is " << error << std::endl;
-            }
-        }
-    }
-
-    if (max_error > 1E-10) {
-        std::cout << "Warning: maximum atomDelta validation error = " << max_error << std::endl;
-    }
 }
 
 /**

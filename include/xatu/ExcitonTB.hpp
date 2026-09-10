@@ -10,6 +10,7 @@
 #include "xatu/ResultTB.hpp"
 #include <array>
 #include "xatu/AtomicScreening.hpp"
+#include "xatu/ChebyshevGrid.hpp"
 #ifndef constants
 #define PI 3.141592653589793
 #define ec 1.6021766E-19
@@ -30,23 +31,6 @@ namespace xatu {
 // Define pointer to potential function type (f: R -> R) within those in ExcitonTB
 typedef double (ExcitonTB::*potptr)(arma::rowvec);
 class ResultTB;
-
-struct ChebGrid {
-    int Nz = 0;
-    double zmin = 0.0;
-    double zmax = 0.0;
-    arma::vec x_nodes;
-    arma::vec z_nodes;
-    arma::vec weights;
-    arma::mat C;
-    arma::mat Cinv;
-    arma::mat atomChebEval;
-    arma::mat atomDelta;
-};
-
-inline int chebIndex(int iG, int iz, int Nz) {
-    return iG * Nz + iz;
-}
 
 /**
  * Read-only q2d_atomic diagnostic: the z-plane-pair decomposition of the BSE direct term.
@@ -351,7 +335,6 @@ class ExcitonTB : public Exciton<SystemTB> {
         // both. All are null on the production path, which is then bit-for-bit unchanged.
         std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr, arma::cx_mat* bareResolved = nullptr, std::complex<double>* bareTerm = nullptr);
         ChebGrid buildChebGrid();
-        void validateChebGrid(const ChebGrid&) const;
         arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
         arma::cx_mat compute_chebyshev_DielectricCorrection(const arma::rowvec&, const arma::mat&, const ChebGrid&);
         // Mixed z-resolved collocation operator, not the averaged symmetric Q2D dielectric matrix.
