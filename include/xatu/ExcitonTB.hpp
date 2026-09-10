@@ -348,11 +348,11 @@ class ExcitonTB : public Exciton<SystemTB> {
         ChebGrid buildChebGrid();
         void validateChebGrid(const ChebGrid&) const;
         arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
-        arma::cx_mat compute_chebyshev_CoulombMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool) const;
-        arma::cx_mat compute_chebyshev_DielectricCorrection(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
+        arma::cx_mat compute_chebyshev_CoulombMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&) const;
+        arma::cx_mat compute_chebyshev_DielectricCorrection(const arma::rowvec&, const arma::mat&, const ChebGrid&);
         // Mixed z-resolved collocation operator, not the averaged symmetric Q2D dielectric matrix.
-        arma::cx_mat compute_chebyshev_DielectricMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
-        arma::cx_mat compute_chebyshev_ScreenedInteraction(const arma::rowvec&, const arma::mat&, const ChebGrid&, bool);
+        arma::cx_mat compute_chebyshev_DielectricMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&);
+        arma::cx_mat compute_chebyshev_ScreenedInteraction(const arma::rowvec&, const arma::mat&, const ChebGrid&);
         const ChebGrid& ensureChebGrid();
         void ensureChebyshevScreeningKStates();
         void buildChebyshevWStack();
