@@ -2,6 +2,7 @@
 #include "xatu.hpp"
 #include "xatu/AtomicScreening.hpp"
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -98,6 +99,13 @@ static arma::cx_mat smallBSE(const xatu::SystemConfiguration& model,const std::s
     xatu::ExcitonTB x(model,*e,*s);
     x.brillouinZoneMesh(3);
     x.initializeHamiltonian();
+    // The z-resolved backends build their own W inside BShamiltonian. Every other mode
+    // needs the inverse dielectric matrix up front, or BShamiltonian prints a message and
+    // calls exit(0). Same sequence main/xatu.cpp runs for function = exciton.
+    if (mode!="q2d_atomic" && mode!="q2d_chebyshev") {
+        x.compute_2D_DielectricMatrix();
+        x.invertDielectricMatrix();
+    }
     x.BShamiltonian();
     require(x.HBS.is_finite() && rel(x.HBS,x.HBS.t())<1e-13,"small BSE not finite/Hermitian");
     arma::vec energies; require(arma::eig_sym(energies,x.HBS),"BSE diagonalization failed");
@@ -337,10 +345,52 @@ static void zdecomposition() {
     std::cout << "PASS z-plane decomposition: reconstruction, Hamiltonian identity, custom basis, read-only, output format\n";
 }
 
+// Refactor anchor. Saves the BSE Hamiltonian of every screening backend in binary so a
+// later refactor can be compared byte for byte. Pure code motion must not move a single
+// bit; a difference here means the two paths were never equivalent, not that a tolerance
+// needs widening. Build the library with TEST=1 so both sides carry the same FP flags.
+static void bench(const std::string& directory) {
+    // Pin to one thread. computeAtomicPolarizability accumulates into per-thread matrices
+    // under schedule(dynamic), so with several threads the summation order varies between
+    // runs and the Hamiltonian moves in its last bits: six of these seven files differ
+    // between two runs of the SAME binary at four threads. That is pre-existing and is not
+    // addressed here, but it makes a byte-for-byte anchor impossible unless the comparison
+    // is single-threaded. Setting it here rather than in the caller keeps the anchor
+    // self-contained. Verified: two single-threaded runs agree in all seven files.
+    omp_set_num_threads(1);
+
+    // Not named ec: the headers define a macro ec for the elementary charge.
+    std::error_code mkdirStatus;
+    std::filesystem::create_directories(directory, mkdirStatus);
+    require(std::filesystem::is_directory(directory), "bench: cannot use directory "+directory);
+
+    // The same buckled two-plane toy model the BSE checks use: it exercises interplane W
+    // and the in-plane phases rather than collapsing to a single plane.
+    xatu::SystemConfiguration model("examples/material_models/hBN.model");
+    model.systemInfo.motif(0,2)=-0.7; model.systemInfo.motif(1,2)=0.7;
+
+    auto save=[&](const std::string& name,const arma::cx_mat& m) {
+        const std::string path=directory+"/"+name+".bin";
+        require(m.save(path,arma::arma_binary),"bench: cannot write "+path);
+        std::cout << "  wrote " << name << " (" << m.n_rows << "x" << m.n_cols << ")" << std::endl;
+    };
+
+    save("atomic_pct05",          smallBSE(model,"q2d_atomic",0,0.5));
+    save("atomic_pct00",          smallBSE(model,"q2d_atomic",0,0.0));
+    save("atomic_pct05_Q_G7",     smallBSE(model,"q2d_atomic",0,0.5,{0.1,0.02,0},3.0));
+    save("chebyshev16_pct05",     smallBSE(model,"q2d_chebyshev",16,0.5));
+    save("chebyshev16_pct05_Q_G7",smallBSE(model,"q2d_chebyshev",16,0.5,{0.1,0.02,0},3.0));
+    save("shared2d_pct05",        smallBSE(model,"2d",0,0.5));
+    // Not a BSE: the projected inverse response, which is the q2d_averaged output.
+    save("averaged_inverse",      averagedToy(model,0));
+    std::cout << "bench written to " << directory << std::endl;
+}
+
 int main(int argc,char** argv) {
     try {
         const std::string task=argc>1?argv[1]:"unit";
         if(task=="unit") { algebra(); small(); zdecomposition(); }
+        else if(task=="bench" && argc==3) { bench(argv[2]); }
         else if(task=="mos2" && argc==5) {
             xatu::Wannier90Configuration model(argv[2],std::stoi(argv[3]));
             auto e=excitonConfig();
@@ -352,7 +402,7 @@ int main(int argc,char** argv) {
             require(x.atomicPlanePositions().n_elem==6,"MoS2 should have six exactly equal-height groups");
             std::cout << "PASS native MoS2 screening export\n";
         }
-        else throw std::invalid_argument("Usage: atomic_screening [unit | mos2 model electrons screening.config]");
+        else throw std::invalid_argument("Usage: atomic_screening [unit | bench outdir | mos2 model electrons screening.config]");
         return 0;
     } catch(const std::exception& e) { std::cerr << "FAIL: " << e.what() << std::endl; return 1; }
 }
