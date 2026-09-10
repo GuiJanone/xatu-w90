@@ -1230,7 +1230,7 @@ void ExcitonTB::buildChebyshevWStack() {
         }
 
         arma::cx_mat epsilon_op = compute_chebyshev_DielectricMatrix(q, reciprocalVectors, grid);
-        arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, reciprocalVectors, grid);
+        arma::cx_mat v_grid = bareCoulombKernel(q, grid.z_nodes, grid.z_nodes);
         newWStack[iq] = arma::solve(epsilon_op, v_grid);
         if (newWStack[iq].n_rows != dim || newWStack[iq].n_cols != dim || !newWStack[iq].is_finite()) {
             throw std::runtime_error("q2d_chebyshev BSE: invalid screened-interaction matrix.");
@@ -2384,37 +2384,6 @@ arma::cx_vec ExcitonTB::blochChebyshevDensityFactor(const arma::cx_vec& coefs1,
     return density;
 }
 
-arma::cx_mat ExcitonTB::compute_chebyshev_CoulombMatrix(const arma::rowvec& q,
-                                                        const arma::mat& reciprocalVectors,
-                                                        const ChebGrid& grid) const {
-    const int nGs = reciprocalVectors.n_rows;
-    const int Nz = grid.Nz;
-    const int Ntot = nGs * Nz;
-    arma::cx_mat v_grid(Ntot, Ntot, arma::fill::zeros);
-
-    for (int iG = 0; iG < nGs; ++iG) {
-        arma::rowvec QG = q + reciprocalVectors.row(iG);
-        double QG_norm = arma::norm(QG);
-
-        if (QG_norm < 1E-7) {
-            // Match the legacy coulomb_2D_FT convention for stored dielectric output:
-            // the singular q+G block is omitted. Physical W00(q=0)
-            // regularization belongs to the later screened-interaction/BSE path.
-            continue;
-        }
-
-        double prefactor = coulomb_2D_FT(QG);
-        for (int iz = 0; iz < Nz; ++iz) {
-            for (int jz = 0; jz < Nz; ++jz) {
-                int I = chebIndex(iG, iz, Nz);
-                int J = chebIndex(iG, jz, Nz);
-                v_grid(I, J) = prefactor * std::exp(-QG_norm * std::abs(grid.z_nodes(iz) - grid.z_nodes(jz)));
-            }
-        }
-    }
-
-    return v_grid;
-}
 
 arma::cx_mat ExcitonTB::compute_chebyshev_DielectricCorrection(const arma::rowvec& q,
                                                                const arma::mat& reciprocalVectors,
@@ -2493,7 +2462,7 @@ arma::cx_mat ExcitonTB::compute_chebyshev_DielectricCorrection(const arma::rowve
     }
 
     const arma::cx_mat v_grid =
-        compute_chebyshev_CoulombMatrix(q, reciprocalVectors, grid);
+        bareCoulombKernel(q, grid.z_nodes, grid.z_nodes);
     return v_grid * weightedPi;
 }
 arma::cx_mat ExcitonTB::compute_chebyshev_DielectricMatrix(const arma::rowvec& q,
@@ -2526,7 +2495,7 @@ arma::cx_mat ExcitonTB::compute_chebyshev_ScreenedInteraction(const arma::rowvec
     }
 
     arma::cx_mat epsilon_op = compute_chebyshev_DielectricMatrix(q, reciprocalVectors, grid);
-    arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, reciprocalVectors, grid);
+    arma::cx_mat v_grid = bareCoulombKernel(q, grid.z_nodes, grid.z_nodes);
     return arma::solve(epsilon_op, v_grid);
 }
 
@@ -5337,7 +5306,7 @@ void ExcitonTB::writeChebyshevScreenedInteraction(std::string filename) const
             q = this->qpoints_list_.row(iq);
         }
 
-        arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, ReciprocalVectors, this->chebGrid_);
+        arma::cx_mat v_grid = bareCoulombKernel(q, this->chebGrid_.z_nodes, this->chebGrid_.z_nodes);
         arma::cx_mat W_grid;
         if (!this->Invepsilonmatrix_.is_empty() &&
             this->Invepsilonmatrix_.n_slices == nqs &&
@@ -5398,7 +5367,7 @@ void ExcitonTB::writeChebyshevBareInteraction(std::string filename) const
             q = this->qpoints_list_.row(iq);
         }
 
-        arma::cx_mat v_grid = compute_chebyshev_CoulombMatrix(q, ReciprocalVectors, this->chebGrid_);
+        arma::cx_mat v_grid = bareCoulombKernel(q, this->chebGrid_.z_nodes, this->chebGrid_.z_nodes);
         if (v_grid.n_rows != dim || v_grid.n_cols != dim) {
             throw std::runtime_error("q2d_chebyshev v writer: q-block matrix dimensions do not match nGs*Nz.");
         }

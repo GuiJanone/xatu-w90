@@ -338,7 +338,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_vec blochAtomicDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, bool applyGaugeConversion = true) const;
         arma::cx_mat computeAtomicPolarizability(const arma::rowvec&);
         AtomicScreeningResult computeAtomicAtQ(const arma::rowvec&);
-        arma::cx_mat atomicBareKernel(const arma::rowvec&, const arma::vec&, const arma::vec&) const;
+        // Bare Coulomb kernel c(|q+G|) exp(-|q+G| |z-z'|) in g*nZ+i order, shared by both
+        // z-resolved backends: nothing in it is specific to atomic planes. Uses
+        // trunreciprocalLattice_, which is what every caller passed anyway.
+        arma::cx_mat bareCoulombKernel(const arma::rowvec&, const arma::vec&, const arma::vec&) const;
         void buildAtomicWStack();
         void computeAtomicRegularization();
         // The trailing pointers are optional diagnostic outputs: the z-plane-resolved
@@ -348,7 +351,6 @@ class ExcitonTB : public Exciton<SystemTB> {
         ChebGrid buildChebGrid();
         void validateChebGrid(const ChebGrid&) const;
         arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
-        arma::cx_mat compute_chebyshev_CoulombMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&) const;
         arma::cx_mat compute_chebyshev_DielectricCorrection(const arma::rowvec&, const arma::mat&, const ChebGrid&);
         // Mixed z-resolved collocation operator, not the averaged symmetric Q2D dielectric matrix.
         arma::cx_mat compute_chebyshev_DielectricMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&);

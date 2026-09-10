@@ -26,13 +26,13 @@ void ExcitonTB::ensureAtomicPlanes() {
         throw std::invalid_argument("Atomic screening requires G=0 first.");
 }
 
-arma::cx_mat ExcitonTB::atomicBareKernel(const arma::rowvec& q, const arma::vec& z, const arma::vec& zp) const {
+arma::cx_mat ExcitonTB::bareCoulombKernel(const arma::rowvec& q, const arma::vec& z, const arma::vec& zp) const {
     if (q.n_elem!=3 || !q.is_finite() || std::abs(q(2))>1e-12)
-        throw std::invalid_argument("q2d_atomic requires finite in-plane q.");
+        throw std::invalid_argument("Bare Coulomb kernel requires finite in-plane q.");
     arma::vec k(trunreciprocalLattice_.n_rows), c(k.n_elem,arma::fill::zeros);
     for (arma::uword g=0; g<k.n_elem; ++g) {
         const arma::rowvec qg=q+trunreciprocalLattice_.row(g);
-        if (std::abs(qg(2))>1e-12) throw std::invalid_argument("q2d_atomic requires in-plane G.");
+        if (std::abs(qg(2))>1e-12) throw std::invalid_argument("Bare Coulomb kernel requires in-plane G.");
         k(g)=arma::norm(qg);
         // Preserve the existing singular-block convention. The BSE adds its scalar head separately.
         if (k(g)>=1e-7) c(g)=coulomb_2D_FT(qg);
@@ -44,7 +44,7 @@ AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q) {
     ensureAtomicPlanes();
     if (eigvalKStack_.is_empty())
         throw std::runtime_error("Call initializeHamiltonian after configuring atomic screening.");
-    const arma::cx_mat B=atomicBareKernel(q,atomicPlaneZ_,atomicPlaneZ_);
+    const arma::cx_mat B=bareCoulombKernel(q,atomicPlaneZ_,atomicPlaneZ_);
     const arma::uword nk=nk_aux_, dim=system_->basisdim;
     eigveckqStack_.set_size(dim,dim,nk);
     eigvalkqStack_.set_size(dim,nk);
@@ -83,9 +83,9 @@ arma::cx_mat ExcitonTB::sampleAtomicScreenedInteraction(arma::uword iq, const ar
     if (iq>=screeningCache_.atomicResults.size() || z.is_empty() || zp.is_empty())
         throw std::invalid_argument("Atomic W sampling: missing result or empty coordinates.");
     const arma::rowvec q=qpoints_list_.row(iq);
-    const arma::cx_mat A=atomicBareKernel(q,z,atomicPlaneZ_);
-    const arma::cx_mat right=atomicBareKernel(q,atomicPlaneZ_,zp);
-    return atomicBareKernel(q,z,zp)+A*screeningCache_.atomicResults[iq].R*right;
+    const arma::cx_mat A=bareCoulombKernel(q,z,atomicPlaneZ_);
+    const arma::cx_mat right=bareCoulombKernel(q,atomicPlaneZ_,zp);
+    return bareCoulombKernel(q,z,zp)+A*screeningCache_.atomicResults[iq].R*right;
 }
 
 void ExcitonTB::computeAveragedDielectricMatrix(std::string filename) {
