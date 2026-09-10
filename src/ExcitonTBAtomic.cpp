@@ -74,18 +74,18 @@ void ExcitonTB::computeAtomicScreening(const arma::mat& qPoints) {
         std::cout << "q2d_atomic q " << i+1 << "/" << qPoints.n_rows
                   << ", solve residual " << results.back().residual << std::endl;
     }
-    atomicResults_=std::move(results);
+    screeningCache_.atomicResults=std::move(results);
     Chimatrix_.reset(); epsilonmatrix_.reset(); Invepsilonmatrix_.reset();
     eigveckqStack_.reset(); eigvalkqStack_.reset();
 }
 
 arma::cx_mat ExcitonTB::sampleAtomicScreenedInteraction(arma::uword iq, const arma::vec& z, const arma::vec& zp) const {
-    if (iq>=atomicResults_.size() || z.is_empty() || zp.is_empty())
+    if (iq>=screeningCache_.atomicResults.size() || z.is_empty() || zp.is_empty())
         throw std::invalid_argument("Atomic W sampling: missing result or empty coordinates.");
     const arma::rowvec q=qpoints_list_.row(iq);
     const arma::cx_mat A=atomicBareKernel(q,z,atomicPlaneZ_);
     const arma::cx_mat right=atomicBareKernel(q,atomicPlaneZ_,zp);
-    return atomicBareKernel(q,z,zp)+A*atomicResults_[iq].R*right;
+    return atomicBareKernel(q,z,zp)+A*screeningCache_.atomicResults[iq].R*right;
 }
 
 void ExcitonTB::computeAveragedDielectricMatrix(std::string filename) {
@@ -107,7 +107,7 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
     const arma::cx_mat identity=arma::eye<arma::cx_mat>(ng,ng);
     for (arma::uword iq=0;iq<qs.n_rows;++iq) {
         arma::vec k(ng),c(ng);
-        const auto& a=atomicResults_[iq];
+        const auto& a=screeningCache_.atomicResults[iq];
         for (arma::uword g=0;g<ng;++g) {
             k(g)=arma::norm(qs.row(iq)+trunreciprocalLattice_.row(g));
             c(g)=std::real(a.B(g*n,g*n));
@@ -129,7 +129,7 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
 }
 
 void ExcitonTB::buildAtomicWStack() {
-    if (atomicWStackReady_) return;
+    if (screeningCache_.atomicReady) return;
     const arma::mat qs=system_->kpoints;
     setq_points_list(qs);
     std::vector<arma::cx_mat> stack(qs.n_rows), bare(qs.n_rows);
@@ -141,9 +141,9 @@ void ExcitonTB::buildAtomicWStack() {
         stack[iq]=std::move(r.W);
         std::cout << "q2d_atomic BSE screening " << iq+1 << "/" << qs.n_rows << std::endl;
     }
-    atomicWStack_=std::move(stack);
-    atomicVStack_=std::move(bare);
-    atomicWStackReady_=true;
+    screeningCache_.atomicW=std::move(stack);
+    screeningCache_.atomicV=std::move(bare);
+    screeningCache_.atomicReady=true;
     Chimatrix_.reset(); epsilonmatrix_.reset(); Invepsilonmatrix_.reset();
     eigveckStack_.reset(); eigvalkStack_.reset();
     eigveckqStack_.reset(); eigvalkqStack_.reset();
@@ -180,7 +180,7 @@ void ExcitonTB::computeAtomicRegularization() {
 }
 
 void ExcitonTB::writeAtomicScreening(const std::string& filename) const {
-    if (atomicResults_.empty()) throw std::runtime_error("No atomic screening results to write.");
+    if (screeningCache_.atomicResults.empty()) throw std::runtime_error("No atomic screening results to write.");
     std::ofstream out(filename);
     if (!out) throw std::runtime_error("Cannot open atomic screening output.");
     out << std::setprecision(17) << "# xatu_q2d_atomic_v1\n"
@@ -194,9 +194,9 @@ void ExcitonTB::writeAtomicScreening(const std::string& filename) const {
     out << "G " << trunreciprocalLattice_.n_rows << "\n";
     for (arma::uword g=0; g<trunreciprocalLattice_.n_rows; ++g)
         out << trunreciprocalLattice_(g,0) << " " << trunreciprocalLattice_(g,1) << " " << trunreciprocalLattice_(g,2) << "\n";
-    for (arma::uword iq=0; iq<atomicResults_.size(); ++iq) {
+    for (arma::uword iq=0; iq<screeningCache_.atomicResults.size(); ++iq) {
         out << "q " << iq << " " << qpoints_list_(iq,0) << " " << qpoints_list_(iq,1) << " " << qpoints_list_(iq,2) << "\n";
-        const auto& a=atomicResults_[iq];
+        const auto& a=screeningCache_.atomicResults[iq];
         const arma::cx_mat identity=arma::eye<arma::cx_mat>(a.B.n_rows,a.B.n_cols);
         auto write=[&](const char* name,const arma::cx_mat& m) {
             out << name << " " << m.n_rows << "\n";
@@ -337,7 +337,7 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
         throw std::runtime_error("q2d_atomic BSE: requested nGs exceeds available reciprocal vectors.");
     }
 
-    if (!this->atomicWStackReady_) {
+    if (!this->screeningCache_.atomicReady) {
         throw std::runtime_error("q2d_atomic BSE internal state error: W stack was not prepared before the parallel BSE loop.");
     }
     arma::mat reciprocalVectors = this->trunreciprocalLattice_;
@@ -345,7 +345,7 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
 
     arma::rowvec k_dif = k - k2;
     int k_eff_index = system_->findEquivalentPointBZ(k_dif, ncell);
-    if (k_eff_index < 0 || static_cast<size_t>(k_eff_index) >= atomicWStack_.size() ||
+    if (k_eff_index < 0 || static_cast<size_t>(k_eff_index) >= screeningCache_.atomicW.size() ||
         static_cast<arma::uword>(k_eff_index) >= system_->kpoints.n_rows) {
         throw std::runtime_error("q2d_atomic BSE: invalid screening q index.");
     }
@@ -360,7 +360,7 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
     const int nGs_exciton = nGs;
     const int nGs_screening = this->trunreciprocalLattice_.n_rows;
     const int Ntot = nGs_screening * Nz;
-    const arma::cx_mat& W = atomicWStack_[k_eff_index];
+    const arma::cx_mat& W = screeningCache_.atomicW[k_eff_index];
     if (W.n_rows != static_cast<arma::uword>(Ntot) || W.n_cols != static_cast<arma::uword>(Ntot)) {
         throw std::runtime_error("q2d_atomic BSE: W dimension does not match nGs_screening*Nz.");
     }
@@ -406,9 +406,9 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
     // as a separate block rather than folded into the W path so the production scalar above
     // stays bit-for-bit what it was.
     if (bareTerm != nullptr || bareResolved != nullptr) {
-        if (atomicVStack_.size() != atomicWStack_.size())
+        if (screeningCache_.atomicV.size() != screeningCache_.atomicW.size())
             throw std::runtime_error("q2d_atomic BSE: bare kernel stack is missing or stale.");
-        const arma::cx_mat& V = atomicVStack_[k_eff_index];
+        const arma::cx_mat& V = screeningCache_.atomicV[k_eff_index];
         if (V.n_rows != static_cast<arma::uword>(Ntot) || V.n_cols != static_cast<arma::uword>(Ntot))
             throw std::runtime_error("q2d_atomic BSE: V dimension does not match nGs_screening*Nz.");
 
@@ -533,7 +533,7 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
     if (screeningMode_ != "q2d_atomic" || potential_ != "rpa" || mode_ != "reciprocalspace")
         throw std::invalid_argument("z-plane decomposition requires q2d_atomic with potential = rpa in reciprocalspace.");
     ensureAtomicPlanes();
-    if (!atomicWStackReady_)
+    if (!screeningCache_.atomicReady)
         throw std::runtime_error("z-plane decomposition needs the atomic W stack; run BShamiltonian first.");
     if (assembledBasis_.is_empty() || HBS_.is_empty())
         throw std::runtime_error("z-plane decomposition needs an assembled BSE; run BShamiltonian first.");

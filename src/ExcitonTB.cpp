@@ -139,7 +139,7 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     this->exchangePotential_ = cfg.excitonInfo.exchangePotential;
 
     this->percentage_ = percentage;
-    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
+    invalidateScreeningCaches();
 
     if (cfg.excitonInfo.Gcutoff_found){
         this->Gc_exciton_ = cfg.excitonInfo.Gc_ReciprocalVectors;
@@ -217,7 +217,7 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
 
     if ((screeningMode == "q2d_atomic" || screeningMode == "q2d_averaged") && mode != "reciprocalspace")
         throw std::invalid_argument("Atomic screening requires reciprocalspace mode.");
-    this->invalidateChebyshevWCache();
+    this->invalidateScreeningCaches();
     this->atomicPlaneZ_.reset();
     this->atomPlaneIndex_.reset();
     if (screeningMode == "q2d_atomic" || screeningMode == "q2d_averaged") this->eigvalKStack_.reset();
@@ -474,9 +474,9 @@ ExcitonTB::ExcitonTB(const SystemConfiguration& config, int ncell, int nbands, i
     }
 
     this->nvalencebands_ = nvbands;
-    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
+    invalidateScreeningCaches();
     this->nconductionbands_ = ncbands;
-    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
+    invalidateScreeningCaches();
 
     if (spin) {
         this->g_s = 1;
@@ -651,7 +651,7 @@ void ExcitonTB::setGauge(std::string gauge){
         throw std::invalid_argument("setGauge(): gauge must be either lattice or atomic");
     }
     this->gauge_ = gauge;
-    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
+    invalidateScreeningCaches();
 }
 
 /**
@@ -664,7 +664,7 @@ void ExcitonTB::setValenceBands(int nvbands){
         throw std::invalid_argument("setValenceBands(): number of valence bands must be a positive integer");
     }
     this->nvalencebands_ = nvbands;
-    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
+    invalidateScreeningCaches();
 }
 
 /**
@@ -677,7 +677,7 @@ void ExcitonTB::setConductionBands(int ncbands){
         throw std::invalid_argument("setConductionBands(): number of valence bands must be a positive integer");
     }
     this->nconductionbands_ = ncbands;
-    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
+    invalidateScreeningCaches();
 }
 
 /**
@@ -722,7 +722,7 @@ void ExcitonTB::setGcutoff(double Gcutoff){
 
     if (Gcutoff != this->Gcutoff_) {
         this->trunreciprocalLattice_ = this->system->truncateReciprocalSupercell(Gcutoff); // Reset the truncated reciprocal lattice if Gcutoff changes
-        this->invalidateChebyshevWCache();
+        this->invalidateScreeningCaches();
     }
 
     this->Gcutoff_ = Gcutoff;
@@ -813,7 +813,7 @@ void ExcitonTB::setq_points_list(arma::mat q_points)
     }
     
     this->qpoints_list_ = q_points;
-    this->invalidateChebyshevWCache();
+    this->invalidateScreeningCaches();
 }
 
 /**
@@ -823,7 +823,7 @@ void ExcitonTB::setq_points_list(arma::mat q_points)
 */
 void ExcitonTB::setPercentage(double percentage){
     this->percentage_ = percentage;
-    if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") invalidateChebyshevWCache();
+    invalidateScreeningCaches();
 }
 
 /**
@@ -1169,13 +1169,8 @@ const ChebGrid& ExcitonTB::ensureChebGrid() {
     return this->chebGrid_;
 }
 
-void ExcitonTB::invalidateChebyshevWCache() {
-    this->atomicWStack_.clear();
-    this->atomicVStack_.clear();
-    this->atomicWStackReady_ = false;
-    this->atomicResults_.clear();
-    this->chebWStack_.clear();
-    this->chebWStackReady_ = false;
+void ExcitonTB::invalidateScreeningCaches() {
+    this->screeningCache_ = ScreeningCache{};
 }
 
 void ExcitonTB::ensureChebyshevScreeningKStates() {
@@ -1201,7 +1196,7 @@ void ExcitonTB::ensureChebyshevScreeningKStates() {
 }
 
 void ExcitonTB::buildChebyshevWStack() {
-    if (this->screeningMode_ != "q2d_chebyshev" || this->chebWStackReady_) {
+    if (this->screeningMode_ != "q2d_chebyshev" || this->screeningCache_.chebReady) {
         return;
     }
 
@@ -1249,7 +1244,7 @@ void ExcitonTB::buildChebyshevWStack() {
         }
     }
 
-    this->chebWStack_ = std::move(newWStack);
+    this->screeningCache_.chebW = std::move(newWStack);
 
     this->Chimatrix_.reset();
     this->epsilonmatrix_.reset();
@@ -1259,13 +1254,13 @@ void ExcitonTB::buildChebyshevWStack() {
     this->eigveckqStack_.reset();
     this->eigvalkqStack_.reset();
 
-    if (this->chebWStack_.size() != nq || !this->Chimatrix_.is_empty() ||
+    if (this->screeningCache_.chebW.size() != nq || !this->Chimatrix_.is_empty() ||
         !this->epsilonmatrix_.is_empty() || !this->Invepsilonmatrix_.is_empty() ||
         !this->eigveckStack_.is_empty() || !this->eigvalkStack_.is_empty() ||
         !this->eigveckqStack_.is_empty() || !this->eigvalkqStack_.is_empty()) {
         throw std::runtime_error("q2d_chebyshev BSE: screening memory cleanup failed.");
     }
-    this->chebWStackReady_ = true;
+    this->screeningCache_.chebReady = true;
 
     std::cout << "q2d_chebyshev BSE screening prepared: stored W only" << std::endl;
     std::cout << "q points: " << nq << std::endl;
@@ -1509,7 +1504,7 @@ std::complex<double> ExcitonTB::chebyshevRPAInteractionTerm(const arma::cx_vec& 
         throw std::runtime_error("q2d_chebyshev BSE: requested nGs exceeds available reciprocal vectors.");
     }
 
-    if (!this->chebWStackReady_) {
+    if (!this->screeningCache_.chebReady) {
         throw std::runtime_error("q2d_chebyshev BSE internal state error: W stack was not prepared before the parallel BSE loop.");
     }
     arma::mat reciprocalVectors = this->trunreciprocalLattice_;
@@ -1517,7 +1512,7 @@ std::complex<double> ExcitonTB::chebyshevRPAInteractionTerm(const arma::cx_vec& 
 
     arma::rowvec k_dif = k - k2;
     int k_eff_index = system_->findEquivalentPointBZ(k_dif, ncell);
-    if (k_eff_index < 0 || static_cast<size_t>(k_eff_index) >= chebWStack_.size() ||
+    if (k_eff_index < 0 || static_cast<size_t>(k_eff_index) >= screeningCache_.chebW.size() ||
         static_cast<arma::uword>(k_eff_index) >= system_->kpoints.n_rows) {
         throw std::runtime_error("q2d_chebyshev BSE: invalid screening q index.");
     }
@@ -1532,7 +1527,7 @@ std::complex<double> ExcitonTB::chebyshevRPAInteractionTerm(const arma::cx_vec& 
     const int nGs_exciton = nGs;
     const int nGs_screening = this->trunreciprocalLattice_.n_rows;
     const int Ntot = nGs_screening * Nz;
-    const arma::cx_mat& W = chebWStack_[k_eff_index];
+    const arma::cx_mat& W = screeningCache_.chebW[k_eff_index];
     if (W.n_rows != static_cast<arma::uword>(Ntot) || W.n_cols != static_cast<arma::uword>(Ntot)) {
         throw std::runtime_error("q2d_chebyshev BSE: W dimension does not match nGs_screening*Nz.");
     }
@@ -1864,8 +1859,9 @@ void ExcitonTB::initializeResultsH0(){
  * @return void.
  */
 void ExcitonTB::initializeHamiltonian(){
+    // Unconditional: any mode's cached screening is stale once the Hamiltonian is rebuilt.
+    invalidateScreeningCaches();
     if (screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") {
-        invalidateChebyshevWCache();
         atomicPlaneZ_.reset();
         // The BSE W cache releases these auxiliary states after screening.
         eigveckStack_.set_size(system_->basisdim, system_->basisdim, nk_aux_);
@@ -2307,7 +2303,7 @@ ChebGrid ExcitonTB::buildChebGrid() {
 
     this->validateChebGrid(grid);
     this->chebGrid_ = grid;
-    this->invalidateChebyshevWCache();
+    this->invalidateScreeningCaches();
 
     std::cout << "Chebyshev q2D interval: zmin = " << std::setprecision(12) << grid.zmin
               << ", zmax = " << grid.zmax << ", Nz = " << grid.Nz << std::endl;
@@ -3766,7 +3762,7 @@ void ExcitonTB::invertDielectricMatrix(){
 
         std::cout << "\nInverting the dielectric matrix... " << std::flush;
 
-        this->invalidateChebyshevWCache();
+        this->invalidateScreeningCaches();
         this->Invepsilonmatrix_.set_size(dim, dim, Nqtotal);
 
         #pragma omp parallel for
@@ -4310,7 +4306,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
 
         if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_atomic") {
             this->ensureAtomicPlanes();
-            if (!this->atomicWStackReady_) {
+            if (!this->screeningCache_.atomicReady) {
                 this->ensureChebyshevScreeningKStates();
                 this->computeAtomicRegularization();
                 this->buildAtomicWStack();
@@ -4319,12 +4315,12 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         else if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_chebyshev") {
             std::cout << "Using q2d_chebyshev screened interaction in BSE." << std::endl;
             this->ensureChebGrid();
-            if (!this->chebWStackReady_) {
+            if (!this->screeningCache_.chebReady) {
                 this->ensureChebyshevScreeningKStates();
                 this->compute_chebyshev_ScreenedPotential_regularization();
                 this->buildChebyshevWStack();
             }
-            if (!this->chebWStackReady_) {
+            if (!this->screeningCache_.chebReady) {
                 throw std::runtime_error("q2d_chebyshev BSE: screened interaction was not prepared.");
             }
         }
@@ -4901,7 +4897,7 @@ void ExcitonTB::printScreeningSummary() {
 
 void ExcitonTB::printLoadedScreeningSummary() const {
     if (screeningMode_ == "q2d_atomic") {
-        std::cout << "Stored atomic screening q points: " << atomicResults_.size() << "; BSE W cache: " << atomicWStack_.size() << std::endl;
+        std::cout << "Stored atomic screening q points: " << screeningCache_.atomicResults.size() << "; BSE W cache: " << screeningCache_.atomicW.size() << std::endl;
         return;
     }
     const arma::cx_cube* matrix = nullptr;

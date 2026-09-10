@@ -84,6 +84,25 @@ struct AtomicZDecomposition {
     arma::vec residual, relativeResidual;
 };
 
+/**
+ * Screening results that depend on electronic-structure inputs, cleared as one unit.
+ * @details Holds only what goes stale when the bands, gauge, gauge-dependent k states or
+ * the q=0 percentage change. Deliberately excludes chebGrid_, atomicPlaneZ_ and
+ * atomPlaneIndex_: those follow from the motif and the cheb.* interval parameters, not
+ * from any of those inputs, so clearing them here would be wrong. Folding chebGrid_ in
+ * would also break buildChebGrid, which assigns the grid and then invalidates.
+ * W00_at_0_ and V00_at_0_ stay outside too: they are recomputed inside the same
+ * if (!ready) block that rebuilds the W stack, so correct ready flags keep them in step.
+ */
+struct ScreeningCache {
+    std::vector<AtomicScreeningResult> atomicResults;
+    // atomicV is the bare kernel at the same q points, kept alongside atomicW so the
+    // z-plane diagnostic can contract with it without a second screening solve.
+    std::vector<arma::cx_mat> atomicW, atomicV, chebW;
+    bool atomicReady = false;
+    bool chebReady   = false;
+};
+
 class ExcitonTB : public Exciton<SystemTB> {
 
     // ----------------------------------- Attributes -----------------------------------
@@ -126,12 +145,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         ChebGrid chebGrid_;
         arma::vec atomicPlaneZ_;
         arma::uvec atomPlaneIndex_;
-        std::vector<AtomicScreeningResult> atomicResults_;
-        std::vector<arma::cx_mat> atomicWStack_;
-        // Bare atomic Coulomb kernel at the same q points, kept alongside W so the diagnostic
-        // can contract with it without a second screening solve. Filled by buildAtomicWStack.
-        std::vector<arma::cx_mat> atomicVStack_;
-        bool atomicWStackReady_ = false;
+        ScreeningCache screeningCache_;
         // Exact basis rows BShamiltonian last assembled HBS from. This is the default
         // basisStates unless a subset or reordering was passed, and it is what any
         // per-basis-state quantity derived from HBS must be indexed by. Empty until a
@@ -155,8 +169,6 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_cube Chimatrix_;
         arma::cx_cube epsilonmatrix_;
         arma::cx_cube Invepsilonmatrix_;
-        std::vector<arma::cx_mat> chebWStack_;
-        bool chebWStackReady_ = false;
 
         double percentage_ = 0; // Percentage of norm of k0, where k0 is the k point in the BZ mesh closer to the origin, for regularization
         double W00_at_0_ = 0.0;
@@ -344,7 +356,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         const ChebGrid& ensureChebGrid();
         void ensureChebyshevScreeningKStates();
         void buildChebyshevWStack();
-        void invalidateChebyshevWCache();
+        void invalidateScreeningCaches();
         std::complex<double> chebyshevRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int);
         void compute_chebyshev_ScreenedPotential_regularization();
         arma::mat readQPointsFile(std::string) const;
@@ -355,7 +367,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Static dielectric function, BSE initialization and energies
         // Requires initializeHamiltonian(), as for the existing dielectric methods.
         void computeAtomicScreening(const arma::mat& qPoints);
-        const std::vector<AtomicScreeningResult>& atomicScreeningResults() const { return atomicResults_; }
+        const std::vector<AtomicScreeningResult>& atomicScreeningResults() const { return screeningCache_.atomicResults; }
         const arma::vec& atomicPlanePositions() const { return atomicPlaneZ_; }
         arma::cx_mat sampleAtomicScreenedInteraction(arma::uword iq, const arma::vec& z, const arma::vec& zp) const;
         void writeAtomicScreening(const std::string& filename) const;

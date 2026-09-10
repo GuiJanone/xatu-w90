@@ -138,6 +138,36 @@ static arma::cx_mat averagedToy(const xatu::SystemConfiguration& model,int order
     return inverse;
 }
 
+// The atomic backend clears its screening cache when an input it depends on changes, and
+// small() checks that. The Chebyshev backend has the same cache and the same early return
+// on chebWStackReady_, so changing the q=0 percentage must equally force W to be rebuilt.
+static void chebyshevLifecycle() {
+    // SystemConfiguration holds an ifstream and is not copyable, so build it here.
+    xatu::SystemConfiguration model("examples/material_models/hBN.model");
+    model.systemInfo.motif(0,2)=-0.7; model.systemInfo.motif(1,2)=0.7;
+    auto e=excitonConfig(); auto s=screeningConfig("q2d_chebyshev",16);
+    e->excitonInfo.percentage=0.5;
+    xatu::ExcitonTB x(model,*e,*s);
+    x.brillouinZoneMesh(3); x.initializeHamiltonian();
+    x.BShamiltonian();
+    const arma::cx_mat before=x.HBS;
+    require(before.is_finite(),"chebyshev lifecycle: first Hamiltonian is not finite");
+
+    // Only the q=0 head prescription changes. It is recomputed inside the same
+    // if (!chebWStackReady_) block that rebuilds W, so a stale ready flag hides it.
+    x.setPercentage(0.25);
+    x.BShamiltonian();
+    require(rel(x.HBS,before)>1e-10,
+            "q2d_chebyshev reused a screened interaction built with the old percentage");
+
+    // Disabling the head entirely must also be visible.
+    x.setPercentage(0.0);
+    x.BShamiltonian();
+    require(rel(x.HBS,before)>1e-10,
+            "q2d_chebyshev reused a screened interaction after the q=0 head was disabled");
+    std::cout << "PASS q2d_chebyshev screening cache lifecycle\n";
+}
+
 static void small() {
     xatu::SystemConfiguration model("examples/material_models/hBN.model");
     // Buckled two-plane toy model: deliberately exercises interplane W and phases.
@@ -389,7 +419,7 @@ static void bench(const std::string& directory) {
 int main(int argc,char** argv) {
     try {
         const std::string task=argc>1?argv[1]:"unit";
-        if(task=="unit") { algebra(); small(); zdecomposition(); }
+        if(task=="unit") { algebra(); small(); chebyshevLifecycle(); zdecomposition(); }
         else if(task=="bench" && argc==3) { bench(argv[2]); }
         else if(task=="mos2" && argc==5) {
             xatu::Wannier90Configuration model(argv[2],std::stoi(argv[3]));
