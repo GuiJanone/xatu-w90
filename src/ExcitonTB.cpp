@@ -1138,6 +1138,13 @@ std::complex<double> ExcitonTB::rpaFT(int g, int g2, arma::rowvec q) const {
     {
         potential = 0.0;
     }
+    else if (this->screeningMode_ == "q2d_averaged")
+    {
+        // Wbar already contains both Coulomb factors and both z averages; no sqrt(v) or
+        // thickness factor may be applied again.
+        int iq = system->findEquivalentPointBZ(q, this->ncell_);
+        potential = this->averagedWmatrix_(g, g2, iq);
+    }
     else
     {
         int iq = system->findEquivalentPointBZ(q, this->ncell_);
@@ -4216,6 +4223,19 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
             if (!this->screeningCache_.chebReady) {
                 throw std::runtime_error("q2d_chebyshev BSE: screened interaction was not prepared.");
             }
+        }
+        else if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_averaged") {
+            // rpaFT indexes Wbar slices by BSE k point, so they must be exactly that mesh.
+            if (this->averagedWmatrix_.n_slices != system->kpoints.n_rows ||
+                this->averagedWmatrix_.n_rows != this->trunreciprocalLattice_.n_rows ||
+                !arma::approx_equal(this->qpoints_list_, system->kpoints, "absdiff", 0.0))
+                throw std::runtime_error("q2d_averaged BSE: averaged interaction missing or not on the BSE k mesh.");
+            std::cout << "Using q2d_averaged screened interaction Wbar in BSE." << std::endl;
+            // Same head as q2d_atomic: 2 Re of the double z average of W at finite q0,
+            // on the same interval that defines Wbar.
+            this->ensureAtomicPlanes();
+            this->ensureChebyshevScreeningKStates();
+            this->computeAtomicRegularization();
         }
         else {
             this->compute_ScreenedPotential_regularization(this->isotropic);

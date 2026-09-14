@@ -14,6 +14,11 @@ AtomicScreeningResult solveAtomicScreening(const arma::cx_mat& P, const arma::cx
 arma::cx_mat averageAtomicInverseDielectric(const AtomicScreeningResult&, const arma::vec& planeZ,
                                            const arma::vec& magnitudes, const arma::vec& prefactors,
                                            double zmin, double zmax);
+// Screened interaction with both z coordinates averaged uniformly over [zmin,zmax]:
+// Wbar = Vbar + J R J^dagger in G space, Coulomb factors included. Singular channels are zero.
+arma::cx_mat averageAtomicScreenedInteraction(const AtomicScreeningResult&, const arma::vec& planeZ,
+                                             const arma::vec& magnitudes, const arma::vec& prefactors,
+                                             double zmin, double zmax);
 // Block-diagonal bare kernel. Singular channels have a zero prefactor.
 arma::cx_mat atomicCoulombKernel(const arma::vec& magnitudes, const arma::vec& prefactors,
                                 const arma::vec& leftZ, const arma::vec& rightZ);

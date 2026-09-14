@@ -91,7 +91,7 @@ void ExcitonTB::computeAtomicScreening(const arma::mat& qPoints) {
                   << ", solve residual " << results.back().residual << std::endl;
     }
     screeningCache_.atomicResults=std::move(results);
-    Chimatrix_.reset(); epsilonmatrix_.reset(); Invepsilonmatrix_.reset();
+    Chimatrix_.reset(); epsilonmatrix_.reset(); Invepsilonmatrix_.reset(); averagedWmatrix_.reset();
     eigveckqStack_.reset(); eigvalkqStack_.reset();
 }
 
@@ -117,7 +117,7 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
     // Keep the full (G,plane) response through inversion; only then reduce z.
     computeAtomicScreening(qs);
     const arma::uword ng=trunreciprocalLattice_.n_rows, n=atomicPlaneZ_.n_elem;
-    arma::cx_cube inverse(ng,ng,qs.n_rows), effective(ng,ng,qs.n_rows);
+    arma::cx_cube inverse(ng,ng,qs.n_rows), effective(ng,ng,qs.n_rows), interaction(ng,ng,qs.n_rows);
     const arma::cx_mat identity=arma::eye<arma::cx_mat>(ng,ng);
     for (arma::uword iq=0;iq<qs.n_rows;++iq) {
         arma::vec k(ng),c(ng);
@@ -133,12 +133,24 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
             !effective.slice(iq).is_finite() ||
             arma::norm(inverse.slice(iq)*effective.slice(iq)-identity,"fro")>1e-10*arma::norm(identity,"fro"))
             throw std::runtime_error("q2d_averaged: singular or inaccurate projected inverse response.");
+        // What the BSE contracts: W between two uniform charge profiles, Coulomb factors
+        // included. M above averages only the observation side and carries one Coulomb
+        // factor, so it is not a charge-charge interaction.
+        interaction.slice(iq)=averageAtomicScreenedInteraction(a,atomicPlaneZ_,k,c,lo,hi);
+        const arma::cx_mat& Wbar=interaction.slice(iq);
+        // R is Hermitian for a Hermitian static P and B is real symmetric, so Wbar must be.
+        // Checked, not enforced: a violation means the response is wrong, not noisy.
+        if (!Wbar.is_finite() ||
+            arma::norm(Wbar-Wbar.t(),"fro")>1e-10*std::max(1.0,arma::norm(Wbar,"fro")))
+            throw std::runtime_error("q2d_averaged: averaged screened interaction is not Hermitian.");
     }
     Invepsilonmatrix_=std::move(inverse);
     epsilonmatrix_=std::move(effective);
+    averagedWmatrix_=std::move(interaction);
     std::cout << "q2d_averaged: atomic inverse first, then the uniform-z average above;"
               << " no Chebyshev interpolation.\n"
-              << "epsilon_M = 1 / projected_inverse(0,0); epsilon output is inverse(projected_inverse)."
+              << "epsilon_M = 1 / projected_inverse(0,0); epsilon output is inverse(projected_inverse).\n"
+              << "BSE uses Wbar = Vbar + J R J^dagger, both coordinates averaged on the same interval."
               << std::endl;
 }
 

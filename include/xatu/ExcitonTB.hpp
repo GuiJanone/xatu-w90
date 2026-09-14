@@ -153,6 +153,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_cube Chimatrix_;
         arma::cx_cube epsilonmatrix_;
         arma::cx_cube Invepsilonmatrix_;
+        // q2d_averaged only: Wbar(G,G';q) = Vbar + J R J^dagger, the screened interaction with
+        // both z coordinates averaged. Kept beside the dielectric matrices rather than in
+        // screeningCache_, because invertDielectricMatrix() clears that cache.
+        arma::cx_cube averagedWmatrix_;
 
         double percentage_ = 0; // Percentage of norm of k0, where k0 is the k point in the BZ mesh closer to the origin, for regularization
         double W00_at_0_ = 0.0;

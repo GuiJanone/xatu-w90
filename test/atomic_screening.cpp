@@ -56,6 +56,30 @@ static void algebra() {
     const auto maskedAverage=xatu::averageAtomicInverseDielectric(gamma,z,k,masked,lo,hi);
     require(arma::norm(maskedAverage.row(0)-reducedEye.row(0))<1e-14,"projected omitted head convention");
     require(rel(xatu::averageAtomicInverseDielectric(a,z+3,k,c,lo+3,hi+3),projected)<1e-14,"projection translation invariance");
+    // Averaged screened interaction: every G,G' element against midpoint integration of
+    // the full W(z,z') = B(z,z') + B(z,planes) R B(planes,z') over both coordinates.
+    const auto Wbar=xatu::averageAtomicScreenedInteraction(a,z,k,c,lo,hi);
+    arma::cx_mat bareAverage(2,2,arma::fill::zeros);
+    for (arma::uword g=0;g<2;++g) {
+        double sum=0;
+        for (double zi:sample) for (double zj:sample) sum+=c(g)*std::exp(-k(g)*std::abs(zi-zj));
+        bareAverage(g,g)=sum/(sample.n_elem*sample.n_elem);
+    }
+    const arma::cx_mat integratedW=bareAverage+J*a.R*J.st();
+    std::cout << "  Wbar vs integrated W relative error " << rel(Wbar,integratedW) << std::endl;
+    require(rel(Wbar,integratedW)<2e-6,"averaged W differs from integrated full screened interaction");
+    require(rel(Wbar,Wbar.t())<1e-12,"averaged W is not Hermitian");
+    require(std::abs(Wbar(0,0)-xatu::averageAtomicHead(a,z,k(0),c(0),lo,hi))<1e-12*std::abs(Wbar(0,0)),
+            "averaged W head differs from the regularization head average");
+    const auto vacuumW=xatu::averageAtomicScreenedInteraction(vacuum,z,k,c,lo,hi);
+    require(rel(vacuumW,bareAverage)<2e-6 && vacuumW(0,1)==0. && vacuumW(1,0)==0.,"averaged W vacuum limit is not Vbar");
+    require(rel(xatu::averageAtomicScreenedInteraction(a,z+3,k,c,lo+3,hi+3),Wbar)<1e-14,"averaged W translation invariance");
+    const auto maskedW=xatu::averageAtomicScreenedInteraction(gamma,z,k,masked,lo,hi);
+    require(arma::norm(maskedW.row(0))==0 && arma::norm(maskedW.col(0))==0,"averaged W omitted head/wings");
+    // The former BSE input, sqrt(v) M sqrt(v), is not this interaction.
+    arma::cx_mat former=projected;
+    for (arma::uword g=0;g<2;++g) for (arma::uword g2=0;g2<2;++g2) former(g,g2)*=std::sqrt(c(g)*c(g2));
+    require(rel(former,integratedW)>1e-3,"averaged W test must distinguish the former sqrt(v) M sqrt(v) input");
     bool badInterval=false;
     try { xatu::averageAtomicInverseDielectric(a,z,k,c,0,1); }
     catch(const std::invalid_argument&) { badInterval=true; }
@@ -145,7 +169,11 @@ static arma::cx_mat smallBSE(const xatu::SystemConfiguration& model,const std::s
     // The z-resolved backends build their own W inside BShamiltonian. Every other mode
     // needs the inverse dielectric matrix up front, or BShamiltonian prints a message and
     // calls exit(0). Same sequence main/xatu.cpp runs for function = exciton.
-    if (mode!="q2d_atomic" && mode!="q2d_chebyshev") {
+    if (mode=="q2d_averaged") {
+        x.computeAveragedDielectricMatrix(x.system->kpoints);
+        x.invertDielectricMatrix();
+    }
+    else if (mode!="q2d_atomic" && mode!="q2d_chebyshev") {
         x.compute_2D_DielectricMatrix();
         x.invertDielectricMatrix();
     }
@@ -218,6 +246,10 @@ static void small() {
     const auto averaged=averagedToy(model,0);
     require(rel(averagedToy(model,96,true),averaged)<1e-13,"q2d_averaged depends on Chebyshev order or legacy API name");
     std::cout << "PASS inverse-first averaged API, parser, order independence, multi-q exports and Gamma\n";
+    // Averaged-mode BSE runs through the main/xatu.cpp sequence, including the
+    // invertDielectricMatrix call that clears the screening cache.
+    smallBSE(model,"q2d_averaged",0,0.5);
+    smallBSE(model,"q2d_averaged",0,0.5,{0.1,0.02,0},3.0);
     const auto exact=smallBSE(model,"q2d_atomic",0,0.5);
     require(rel(smallBSE(model,"q2d_atomic",96,0.5),exact)<1e-13,"atomic BSE depends on unused Chebyshev order");
     double coarse=0;

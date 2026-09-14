@@ -55,8 +55,33 @@ existing `invertDielectricMatrix()` remains valid.
 This scalar is for a uniform external potential and the specified observation
 interval. It is not a universal replacement for W between arbitrary charge
 profiles. The full `q2d_atomic` exciton path still contracts W with atomic
-transition densities. Existing `q2d_averaged` exciton runs instead consume the
-new reduced response through their pre-existing G-only approximation.
+transition densities.
+
+## Exciton (BSE) interaction
+
+M is not a charge-charge interaction: it averages only the observation side and
+carries one Coulomb factor. The averaged-mode BSE therefore does **not** use M.
+It contracts the screened interaction with both coordinates averaged uniformly
+over the same interval, from the same atomic solve:
+
+```
+Wbar = Vbar + J R J^dagger          # G x G', all couplings, Coulomb factors included
+Vbar[G,G] = c_G 2(x-1+exp(-x))/x^2, x = |q+G| (hi-lo)
+```
+
+The previous BSE input was `vc_average * sqrt(v_G) M[G,G'] sqrt(v_G')`, which
+double-counts the Coulomb factor (elements scale as v_G^{3/2} v_G'^{1/2}), is not
+Hermitian for G != G', and applied a `thickness` factor on top. Its q=0 head came
+from the strict-2D polarizability, a different screening model. That combination
+gave unphysical exciton energies; runs made with it should be discarded.
+
+Now the finite-q elements come from Wbar with no further factors, and the q=0
+head is the `q2d_atomic` regularization: 2 Re of the double z average of W at
+q0, on the same interval (`averageAtomicHead`, which equals Wbar[0,0](q0)).
+`computeAveragedDielectricMatrix` checks that each Wbar is Hermitian to 1e-10
+relative and fails otherwise; it does not Hermitize. The BSE requires Wbar on
+exactly the BSE k mesh. Dielectric outputs (M, inverse(M)) are unchanged. This
+is still a uniform-z approximation; its energies need not match `q2d_atomic`.
 
 ## Validation
 
