@@ -20,9 +20,9 @@ false
 3.0
 # thickness
 0
-# cheb.order
-0
-# cheb.zmin
+# cheb.order is unused by q2d_averaged and may be omitted.
+# Without these two keys the average spans exactly the atomic planes.
+# zaverage.zmin
 -2
-# cheb.zmax
+# zaverage.zmax
 2

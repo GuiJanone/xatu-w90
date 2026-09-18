@@ -70,14 +70,15 @@ void ScreeningConfiguration::parseContent(){
         else if(arg == "cheb.order"){
             screeningInfo.cheb_order = parseScalar<int>(content[0]);
         }
-        else if(arg == "cheb.zmin"){
+        else if(arg == "zaverage.zmin" || arg == "cheb.zmin"){
             screeningInfo.cheb_zmin = parseScalar<double>(content[0]);
         }
-        else if(arg == "cheb.zmax"){
+        else if(arg == "zaverage.zmax" || arg == "cheb.zmax"){
             screeningInfo.cheb_zmax = parseScalar<double>(content[0]);
         }
-        else if(arg == "cheb.margin"){
+        else if(arg == "zaverage.margin" || arg == "cheb.margin"){
             screeningInfo.cheb_margin = parseScalar<double>(content[0]);
+            screeningInfo.cheb_margin_set = true;
         }
         else if(arg == "gcutoff"){
             screeningInfo.Gcutoff = parseScalar<double>(content[0]);
@@ -145,8 +146,12 @@ void ScreeningConfiguration::checkContentCoherence(){
     if(screeningInfo.screeningMode == "q2d_legacy" && screeningInfo.d <= 0){
         throw std::invalid_argument("'thickness' must be positive when screening.mode = q2d_legacy.");
     }
-    if(screeningInfo.cheb_margin <= 0){
-        throw std::invalid_argument("'cheb.margin' must be positive.");
+    if((screeningInfo.cheb_margin_set || screeningInfo.screeningMode == "q2d_chebyshev") && screeningInfo.cheb_margin <= 0){
+        throw std::invalid_argument("'zaverage.margin' must be positive.");
+    }
+    const bool atomicMode = screeningInfo.screeningMode == "q2d_atomic" || screeningInfo.screeningMode == "q2d_averaged";
+    if(screeningInfo.cheb_margin_set && atomicMode){
+        throw std::invalid_argument("'zaverage.margin' is not used by q2d_atomic or q2d_averaged, which average over the atomic extent. Set 'zaverage.zmin' and 'zaverage.zmax' to choose another interval.");
     }
     if(screeningInfo.screeningMode == "q2d_chebyshev" && screeningInfo.cheb_order <= 0){
         throw std::invalid_argument("'cheb.order' must be positive when screening.mode = q2d_chebyshev.");

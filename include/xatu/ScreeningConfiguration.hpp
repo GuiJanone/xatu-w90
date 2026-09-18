@@ -50,11 +50,15 @@ class ScreeningConfiguration : public ConfigurationBase{
         std::string screeningMode = "2d";
         // Chebyshev collocation order for q2d_chebyshev
         int cheb_order = 0;
-        // Optional Chebyshev interval bounds
+        // Optional z interval bounds: the Chebyshev interval for q2d_chebyshev, the
+        // uniform-z averaging interval for q2d_atomic and q2d_averaged. Keys are
+        // 'zaverage.zmin'/'zaverage.zmax', or their legacy 'cheb.' spellings.
         double cheb_zmin = std::numeric_limits<double>::quiet_NaN();
         double cheb_zmax = std::numeric_limits<double>::quiet_NaN();
-        // Margin used when Chebyshev interval bounds are inferred
+        // Margin padding inferred Chebyshev interval bounds. q2d_atomic and q2d_averaged
+        // ignore it: they average over the atomic extent unless both bounds are given.
         double cheb_margin = 1.0;
+        bool cheb_margin_set = false;
         // Optional q2d_atomic diagnostic: number of lowest exciton states whose BSE direct
         // term is decomposed into z-plane pairs. Explicit 1-based exciton indices;
         // empty means the diagnostic is disabled and nothing extra is computed.

@@ -32,9 +32,14 @@ or average. In-plane local-field channels are retained in R before projection.
   and 17-digit precision. Take the reciprocal of the inverse-file head to plot
   epsilon_M. Old files have no definition metadata and must not be mixed with
   new results; retain their original configuration/run provenance.
-- `cheb.zmin`, `cheb.zmax` set the averaging interval. Unspecified bounds are
-  the extreme atomic heights plus/minus `cheb.margin`, as before. All atomic
-  planes must lie inside it. `thickness` is not the averaging width in this mode.
+- `zaverage.zmin`, `zaverage.zmax` set the averaging interval. Unspecified bounds
+  are the extreme atomic heights themselves, with no margin, so by default the
+  average spans exactly the planes the model provides. All atomic planes must lie
+  inside the interval, and it must have non-zero width: a single-plane structure
+  requires both bounds explicitly. `zaverage.margin` is rejected in this mode
+  rather than silently widening the interval, because the off-diagonal entries of
+  the projected response scale as 1/(zmax-zmin). `thickness` is not the averaging
+  width in this mode. The legacy `cheb.zmin`/`cheb.zmax` spellings still parse.
 - `cheb.order` is ignored and may be zero or omitted. `q2d_chebyshev` still
   requires a positive order. Atomic averaging currently requires lattice gauge
   and reciprocal-space mode.

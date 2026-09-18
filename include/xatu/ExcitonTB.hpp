@@ -319,6 +319,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> compute_2D_DielectricMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&);
         std::complex<double> compute_quasi2D_DielectricMatrixElement(const arma::rowvec &G, const arma::rowvec &G2, const arma::rowvec &q, const double);
         void ensureAtomicPlanes();
+        // Uniform-z averaging interval of the atomic backends: the extent of the atomic
+        // planes themselves, unless zaverage.zmin/zaverage.zmax override either bound.
+        // No margin: a single plane spans nothing to average and is rejected here.
+        std::array<double, 2> atomicAveragingInterval(const std::string& context) const;
         // Shared by both z-resolved density factors; see the definition for w(a).
         arma::cx_vec blochAtomOrbitalAmplitudes(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, bool) const;
         arma::cx_vec blochAtomicDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, bool applyGaugeConversion = true) const;

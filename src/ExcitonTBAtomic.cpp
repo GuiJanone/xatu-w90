@@ -26,6 +26,22 @@ void ExcitonTB::ensureAtomicPlanes() {
         throw std::invalid_argument("Atomic screening requires G=0 first.");
 }
 
+std::array<double, 2> ExcitonTB::atomicAveragingInterval(const std::string& context) const {
+    if (atomicPlaneZ_.is_empty())
+        throw std::runtime_error(context + ": atomic planes are not available yet.");
+    const double lo = cheb_zmin_set_ ? cheb_zmin_ : atomicPlaneZ_.min();
+    const double hi = cheb_zmax_set_ ? cheb_zmax_ : atomicPlaneZ_.max();
+    if (!(hi > lo) || !std::isfinite(lo + hi))
+        throw std::invalid_argument(context + ": the atomic planes span no thickness, so there is "
+                                    "nothing to average over. Set zaverage.zmin and zaverage.zmax explicitly.");
+    if (atomicPlaneZ_.min() < lo || atomicPlaneZ_.max() > hi)
+        throw std::invalid_argument(context + ": averaging interval must contain all atomic planes.");
+    std::cout << context << ": uniform-z average over [" << lo << ", " << hi << "]"
+              << " (zmin from " << (cheb_zmin_set_ ? "zaverage.zmin" : "atomic planes")
+              << ", zmax from " << (cheb_zmax_set_ ? "zaverage.zmax" : "atomic planes") << ")" << std::endl;
+    return {lo, hi};
+}
+
 arma::cx_mat ExcitonTB::bareCoulombKernel(const arma::rowvec& q, const arma::vec& z, const arma::vec& zp) const {
     if (q.n_elem!=3 || !q.is_finite() || std::abs(q(2))>1e-12)
         throw std::invalid_argument("Bare Coulomb kernel requires finite in-plane q.");
@@ -96,10 +112,8 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
     if (screeningMode_ != "q2d_averaged")
         throw std::invalid_argument("Averaged dielectric response requires q2d_averaged mode.");
     ensureAtomicPlanes();
-    const double lo=cheb_zmin_set_ ? cheb_zmin_ : atomicPlaneZ_.min()-cheb_margin_;
-    const double hi=cheb_zmax_set_ ? cheb_zmax_ : atomicPlaneZ_.max()+cheb_margin_;
-    if (!(hi>lo) || !std::isfinite(lo+hi) || atomicPlaneZ_.min()<lo || atomicPlaneZ_.max()>hi)
-        throw std::invalid_argument("q2d_averaged: averaging interval must contain all atomic planes.");
+    const std::array<double,2> interval=atomicAveragingInterval("q2d_averaged");
+    const double lo=interval[0], hi=interval[1];
     // Keep the full (G,plane) response through inversion; only then reduce z.
     computeAtomicScreening(qs);
     const arma::uword ng=trunreciprocalLattice_.n_rows, n=atomicPlaneZ_.n_elem;
@@ -122,8 +136,8 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
     }
     Invepsilonmatrix_=std::move(inverse);
     epsilonmatrix_=std::move(effective);
-    std::cout << "q2d_averaged: atomic inverse first, then uniform-z average on ["
-              << lo << ", " << hi << "]; no Chebyshev interpolation.\n"
+    std::cout << "q2d_averaged: atomic inverse first, then the uniform-z average above;"
+              << " no Chebyshev interpolation.\n"
               << "epsilon_M = 1 / projected_inverse(0,0); epsilon output is inverse(projected_inverse)."
               << std::endl;
 }
@@ -161,8 +175,8 @@ void ExcitonTB::computeAtomicRegularization() {
     const arma::rowvec q0=percentage_*ks.row(1);
     const double k=arma::norm(q0);
     if (k<1e-7) throw std::invalid_argument("Atomic regularization q0 falls inside the omitted singular block.");
-    const double lo=cheb_zmin_set_?cheb_zmin_:atomicPlaneZ_.min()-cheb_margin_;
-    const double hi=cheb_zmax_set_?cheb_zmax_:atomicPlaneZ_.max()+cheb_margin_;
+    const std::array<double,2> interval=atomicAveragingInterval("q2d_atomic W00(q=0)");
+    const double lo=interval[0], hi=interval[1];
     const auto result=computeAtomicAtQ(q0);
     W00_at_0_=2*std::real(averageAtomicHead(result,atomicPlaneZ_,k,coulomb_2D_FT(q0),lo,hi));
     if (!std::isfinite(W00_at_0_)) throw std::runtime_error("Non-finite atomic q=0 regularization.");
@@ -175,8 +189,7 @@ void ExcitonTB::computeAtomicRegularization() {
     V00_at_0_=2*std::real(averageAtomicHead(bareResult,atomicPlaneZ_,k,coulomb_2D_FT(q0),lo,hi));
     if (!std::isfinite(V00_at_0_)) throw std::runtime_error("Non-finite bare atomic q=0 head.");
     std::cout << "q2d_atomic scalar W00(q=0): " << W00_at_0_ << " eV (bare V00: " << V00_at_0_
-              << " eV); q0=" << k
-              << "; averaging interval [" << lo << "," << hi << "]" << std::endl;
+              << " eV); q0=" << k << std::endl;
 }
 
 void ExcitonTB::writeAtomicScreening(const std::string& filename) const {
