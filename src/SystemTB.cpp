@@ -153,14 +153,18 @@ arma::cx_mat SystemTB::lowdinMatrix(const arma::rowvec& k) const {
 	arma::cx_mat s = overlap(k);
 	arma::vec eigval;
 	arma::cx_mat eigvec;
-	arma::eig_sym(eigval, eigvec, s);
+	const std::string kLabel = "k = (" + std::to_string(k(0)) + ", " + std::to_string(k(1)) + ", " + std::to_string(k(2)) + ")";
+	if (!arma::eig_sym(eigval, eigvec, s)){
+		throw std::runtime_error("Overlap matrix could not be diagonalized at " + kLabel + "; check that S(R) is hermitian.");
+	}
 
-	try{
-		eigval = 1./arma::sqrt(eigval);
+	// Armadillo returns NaN instead of throwing for a negative square root, which would
+	// propagate silently into the bands. Usually a sign of a truncated set of S(R) matrices.
+	if (eigval.min() <= 0){
+		throw std::invalid_argument("Overlap matrix is not positive definite at " + kLabel +
+			": smallest eigenvalue is " + std::to_string(eigval.min()));
 	}
-	catch(const std::exception& e){
-		throw std::invalid_argument("Zero or negative overlap eigenvalues found, exiting...");
-	}
+	eigval = 1./arma::sqrt(eigval);
 
 	arma::cx_mat sRoot = arma::zeros<arma::cx_mat>(eigval.n_elem, eigval.n_elem);
 	sRoot.diag() = arma::conv_to<arma::cx_vec>::from(eigval);
