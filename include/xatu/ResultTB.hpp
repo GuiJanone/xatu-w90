@@ -6,8 +6,12 @@
 #include "xatu/SystemTB.hpp"
 #include "xatu/Result.hpp"
 
+// Both routines expect every array in the local orbital basis: hhop, shop and motif as stored,
+// and eigvec_stack holding the eigenvector coefficients on those same non-orthogonal orbitals.
+// With an overlap present that is not what solveBands returns, so callers must undo the Lowdin
+// transformation first; see ResultTB::localOrbitalEigenvectors.
 extern "C" {
-    void skubo_w_(int* nR, int* norb, int* norb_ex, int* nv, int* nc, int* filling, 
+    void skubo_w_(int* nR, int* norb, int* norb_ex, int* nv, int* nc, int* filling,
                   double* Rvec, double* bravaisLattice, double* motif, 
                   std::complex<double>* hhop, double* shop, int* nk, double* rkx, 
                   double* rky, double* rkz, std::complex<double>* fk_ex, double* e_ex, 
@@ -51,6 +55,7 @@ class ResultTB : public Result<SystemTB> {
         
     private:
         arma::cx_vec addExponential(arma::cx_vec&, const arma::rowvec&);
+        arma::cx_cube localOrbitalEigenvectors() const;
 };
 
 

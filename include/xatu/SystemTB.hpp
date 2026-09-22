@@ -45,6 +45,9 @@ class SystemTB : public System {
         arma::cx_mat overlap(arma::rowvec k) const;
         using System::solveBands;
         void solveBands(arma::rowvec&, arma::vec&, arma::cx_mat&) const;
+        // S(k)^-1/2. solveBands returns eigenvectors of the Lowdin-transformed Hamiltonian,
+        // so multiplying by this recovers their coefficients in the original local orbital basis.
+        arma::cx_mat lowdinMatrix(const arma::rowvec&) const;
 
         /* Gauge */
         arma::cx_vec latticeToAtomicGauge(const arma::cx_vec&, const arma::rowvec&);

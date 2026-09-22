@@ -313,7 +313,7 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     arma::vec rkz = system->kpoints.col(2);
 
     arma::mat eigval_sp = exciton->eigvalKStack;
-    arma::cx_cube eigvec_sp = exciton->eigvecKStack;
+    arma::cx_cube eigvec_sp = localOrbitalEigenvectors();
 
     arma::cx_cube vme_ex = arma::zeros<arma::cx_cube>(3, norb_ex, 2);
 
@@ -521,7 +521,7 @@ void ResultTB::writeAbsorptionSpectrum(){
     arma::vec rkz = system->kpoints.col(2);
 
     arma::mat eigval_sp = exciton->eigvalKStack;
-    arma::cx_cube eigvec_sp = exciton->eigvecKStack;
+    arma::cx_cube eigvec_sp = localOrbitalEigenvectors();
 
 
     skubo_w_(&nR, &norb, &norb_ex, &nv, &nc, &filling, 
@@ -537,6 +537,30 @@ void ResultTB::writeAbsorptionSpectrum(){
  * @param cell Unit cell used in the exponential.
  * @return Coefficients with the added exponential.
  */
+/**
+ * Method to obtain the single-particle eigenvectors in the local orbital basis.
+ * @details The Fortran optics routines build their kernels from the non-orthogonal hoppings,
+ * overlaps and motif, and Eq.(43) of the Xatu paper contracts them with the coefficients on those
+ * same orbitals. eigvecKStack instead holds the eigenvectors of the Lowdin-transformed
+ * Hamiltonian, so it is mapped back here with S(k)^-1/2. Without an overlap both bases coincide
+ * and the stack is returned unchanged. eigvecKStack itself is never modified: the BSE uses the
+ * orthogonalized coefficients deliberately.
+ * @return Eigenvector stack in the local orbital basis.
+*/
+arma::cx_cube ResultTB::localOrbitalEigenvectors() const {
+
+    arma::cx_cube eigvec = exciton->eigvecKStack;
+    if (system->overlapMatrices.empty()){
+        return eigvec;
+    }
+
+    for (arma::uword i = 0; i < eigvec.n_slices; i++){
+        eigvec.slice(i) = system->lowdinMatrix(system->kpoints.row(i)) * eigvec.slice(i);
+    }
+
+    return eigvec;
+}
+
 arma::cx_vec ResultTB::addExponential(arma::cx_vec& coefs, const arma::rowvec& cell){
 
     arma::vec product = system->kpoints * cell.t();

@@ -134,7 +134,22 @@ void SystemTB::solveBands(arma::rowvec& k, arma::vec& eigval, arma::cx_mat& eigv
  * @param Triangular To specify if the Hamiltonian is triangular.
 */
 void SystemTB::orthogonalize_hamiltonian(const arma::rowvec& k, arma::cx_mat& hamiltonian) const {
-	// First compute X
+	arma::cx_mat sRoot = lowdinMatrix(k);
+
+	// states = arma::inv_sympd(eigvec) * states;
+	hamiltonian = sRoot * hamiltonian * sRoot;
+}
+
+/**
+ * Method to compute the Lowdin transformation matrix S(k)^-1/2.
+ * @details solveBands diagonalizes the transformed Hamiltonian S^-1/2 H S^-1/2, so its
+ * eigenvectors are coefficients in the orthogonalized basis. Multiplying them by this matrix
+ * returns the coefficients in the original local orbital basis, which are the ones required by
+ * any expression involving the non-orthogonal matrices, e.g. the velocity matrix elements.
+ * @param k kpoint where the overlap is evaluated.
+ * @return S(k)^-1/2.
+*/
+arma::cx_mat SystemTB::lowdinMatrix(const arma::rowvec& k) const {
 	arma::cx_mat s = overlap(k);
 	arma::vec eigval;
 	arma::cx_mat eigvec;
@@ -146,13 +161,11 @@ void SystemTB::orthogonalize_hamiltonian(const arma::rowvec& k, arma::cx_mat& ha
 	catch(const std::exception& e){
 		throw std::invalid_argument("Zero or negative overlap eigenvalues found, exiting...");
 	}
-	
+
 	arma::cx_mat sRoot = arma::zeros<arma::cx_mat>(eigval.n_elem, eigval.n_elem);
 	sRoot.diag() = arma::conv_to<arma::cx_vec>::from(eigval);
-	sRoot = eigvec*sRoot*eigvec.t();
 
-	// states = arma::inv_sympd(eigvec) * states;
-	hamiltonian = sRoot * hamiltonian * sRoot;
+	return eigvec*sRoot*eigvec.t();
 }
 
 // /*------------------ Utilities/Additional observables ------------------*/
