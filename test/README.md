@@ -22,6 +22,19 @@ structurally incomplete files, and repeats the reconstruction check outside XATU
 python test/test_read_zdecomposition.py [path/to/output_zdecomposition.dat]
 ```
 
+`check_atomic_screening.py` is an independent check of a `*_q2d_atomic.dat` file:
+it takes only P, the plane heights, G and q from it, rebuilds the bare kernel B
+and the solve R = (I-PB)^-1 P, W = B+BRB with numpy, and compares with what XATU
+wrote (tolerance 1e-9 relative). `--averaged` also compares the q2d_averaged
+`*_invepsilon.dat` of the same q against a quadrature average instead of XATU's
+closed form, and `--smearing` shows the Gaussian-smeared continuous-z solve
+converging to the plane result. The Chebyshev backend it stands in for is kept at
+the `chebyshev-final` tag.
+
+```
+python test/check_atomic_screening.py <label>_q2d_atomic.dat --averaged <q>_invepsilon.dat --smearing
+```
+
 The gtest suite in `tests.cpp` needs `libgtest-dev`, which is not installed in
 every development environment; when it is missing that suite cannot be built and
 its status is unknown rather than passing.
