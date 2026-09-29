@@ -356,6 +356,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         void compute_2D_DielectricMatrix();
         void compute_2D_DielectricMatrix(std::string);
         void compute_2D_DielectricMatrix(const arma::mat&);
+        // Extends a dielectric matrix already computed or read from file to a larger G cutoff,
+        // computing only the missing (G,G') elements.
+        void augment_2D_DielectricMatrix(double);
         // q2d_averaged: atomic inverse first, then analytic uniform-z projection.
         // epsilonmatrix = inverse(projected inverse); Invepsilonmatrix = projected inverse.
         void computeAveragedDielectricMatrix(std::string);

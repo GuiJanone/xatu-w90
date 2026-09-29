@@ -2300,6 +2300,392 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
 }
 
 /**
+ * Method to augment the static 2D dielectric matrix in the BZ mesh.
+ * @return void
+*/
+void ExcitonTB::augment_2D_DielectricMatrix(double Gcutoff){
+
+    auto start = high_resolution_clock::now();
+
+    if (this->mode == "realspace"){
+        std::cout << "Numerical screening in real space not available. Terminating" << std::endl;
+        exit(0);
+    }
+    
+    if (this->mode == "reciprocalspace"){
+       
+        uint Ncells = this->ncell_;
+        uint odd = Ncells % 2;
+        uint nq = odd == 1 ? Ncells * (Ncells - odd) / 2 + (Ncells - odd) / 2 + 1 : (2 * Ncells - 1) + (Ncells - 1) * (Ncells - 2) / 2 + Ncells / 2 + 1; // Only half of the BZ
+                      
+        std::cout << "Number of G vectors included in the calculation: " << nGs << std::endl;
+        printReciprocalLattice();
+
+        this->setq_points_list(system->kpoints); // The set of q points where the dielectric matrix is computed coincides with the BZ mesh
+        uint Nqpoints = this->qpoints_list_.n_rows;
+        arma::mat q_points(Nqpoints, 3, arma::fill::zeros);
+
+        uint nk_aux = this->nk_aux;
+        uint Nktotal = system->nk;
+
+        q_points = this->qpoints_list_;     
+        
+        uint basisdim = system->basisdim;
+
+        const bool is_q2d_legacy = this->screeningMode_ == "q2d_legacy";
+        const double d = this->d_;
+        if (is_q2d_legacy && d <= 0.0) {
+            throw std::runtime_error("Averaged Q2D dielectric matrix requires positive thickness.");
+        }
+        const bool is_d_finite = is_q2d_legacy && std::abs(d) > 1E-4;
+
+        if (this->Invepsilonmatrix_.is_empty())
+        {
+            std::cout << "No inverse dielectric matrix exists. One must be provided before augmenting it. Terminating." << std::endl;
+            exit(0);
+        }
+
+        uint nq_points = this->Invepsilonmatrix_.n_slices;
+
+        if (nq_points != Nqpoints)
+        {
+            std::cout << "The number of q points in the provided inverse dielectric matrix does not match the number of q points in the BZ mesh. Terminating." << std::endl;
+            exit(0);
+        }        
+
+        arma::cx_cube Invepsilonmatrix_provided = this->Invepsilonmatrix_;
+
+        if (this->epsilonmatrix_.is_empty())
+        {
+            this->epsilonmatrix_ = arma::cx_cube(Invepsilonmatrix_provided.n_rows, Invepsilonmatrix_provided.n_cols, Invepsilonmatrix_provided.n_slices, arma::fill::zeros);
+        }
+        else
+        {
+            if (this->epsilonmatrix_.n_rows != Invepsilonmatrix_provided.n_rows || this->epsilonmatrix_.n_cols != Invepsilonmatrix_provided.n_cols || this->epsilonmatrix_.n_slices != Invepsilonmatrix_provided.n_slices)
+            {
+                this->epsilonmatrix_.reshape(Invepsilonmatrix_provided.n_rows, Invepsilonmatrix_provided.n_cols, Invepsilonmatrix_provided.n_slices);
+            }
+        }
+
+        std::cout << "Inverting the provided inverse dielectric matrix... " << std::flush;
+        for (uint iq = 0; iq < Nqpoints; iq++) // inverts the inverse dielectric matrix to obtain the direct dielectric matrix
+        {
+            this->epsilonmatrix_.slice(iq) = arma::inv(Invepsilonmatrix_provided.slice(iq));
+        }
+        std::cout << "Done." << std::endl;
+
+        arma::cx_cube dielectricmatrix_provided = this->epsilonmatrix_;
+
+        uint nGs_existing = this->Invepsilonmatrix_.slice(0).n_rows;
+         
+        setGcutoff(Gcutoff);        
+
+        arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
+        uint nGs_new = ReciprocalVectors.n_rows;
+        
+        if (nGs_existing >= nGs_new)
+        {
+            std::cout << "The cutoff of the augmented dielectric matrix has to be higher than the existing one. Terminating." << std::endl;
+            exit(0);
+        }
+        
+        this->Chimatrix_.reshape(nGs_new, nGs_new, Nqpoints);
+        this->epsilonmatrix_.reshape(nGs_new, nGs_new, Nqpoints);
+        this->Invepsilonmatrix_.reshape(nGs_new, nGs_new, Nqpoints);
+
+        for (uint iq = 0; iq < Nqpoints; iq++)
+        {                       
+            this->epsilonmatrix_.slice(iq).submat(arma::span(0, nGs_existing - 1), arma::span(0, nGs_existing - 1)) = dielectricmatrix_provided.slice(iq);
+        }
+        arma::cx_mat auxvecsol(nGs_new,nGs_new,arma::fill::zeros);
+        arma::cx_mat auxvec(nGs_new,nGs_new,arma::fill::eye);
+        uint nGs_new_combinations = nGs_existing*(nGs_new-nGs_existing) +  (nGs_new-nGs_existing)*(nGs_new-nGs_existing+1)/2;
+        arma::imat indecesqg(nq*nGs_new_combinations,3,arma::fill::zeros);
+        
+        std::cout << "Number of extra GG' combinations to compute: " << nGs_new_combinations << std::endl;
+        std::cout << "Diagonalizing H(k+q) for every point q, for every point k... " << std::flush;
+
+        if (this->eigvalkqStack_test.is_empty() || this->eigveckqStack_test.empty())
+        {
+            this->eigvalkqStack_test = arma::cube(basisdim, nk_aux, Nqpoints, arma::fill::zeros);
+
+            std::vector<arma::cx_cube> vector_aux;
+            vector_aux.resize(Nqpoints);
+            this->eigveckqStack_test = vector_aux;
+
+            for (uint iq = 0; iq < Nqpoints; ++iq)
+            {
+                this->eigveckqStack_test[iq] = arma::cx_cube(basisdim, basisdim, nk_aux, arma::fill::zeros);
+            }
+        }
+        else
+        {
+            this->eigvalkqStack_test.set_size(basisdim, nk_aux, Nqpoints);
+            this->eigveckqStack_test.resize(Nqpoints);
+
+            for (uint iq = 0; iq < Nqpoints; ++iq)
+            {
+                this->eigveckqStack_test[iq] = arma::cx_cube(basisdim, basisdim, nk_aux, arma::fill::zeros);
+            }
+        }
+
+        arma::vec auxEigVal(basisdim);
+        arma::cx_mat auxEigvec(basisdim, basisdim);
+        
+        std::cout << "q point " << std::flush;
+
+        for (uint iq = 0; iq < Nqpoints; ++iq)
+        {
+            arma::rowvec q = q_points.row(iq);
+
+            for (uint i = 0; i < nk_aux; i++)
+            {
+                arma::rowvec kq = this->kpoints_aux.row(i) + q;
+                system->solveBands(kq, auxEigVal, auxEigvec);
+
+                auxEigvec = fixGlobalPhase(auxEigvec);
+                this->eigvalkqStack_test.slice(iq).col(i) = auxEigVal;
+                this->eigveckqStack_test[iq].slice(i) = auxEigvec;
+            }
+
+            std::cout << iq + 1 << ", " << std::flush;
+            if ((iq + 1) % 150 == 0) {
+                std::cout << std::endl;
+            }
+        }
+
+        std::cout << "\nDone. \nComputing the remaining dielectric function matrix elements in the BZ mesh... \n" << std::flush;
+        
+        if (odd == 0){ // If Ncells is even, then q points at the boundaries of the BZ with no symmetric counterpart are computed seperately
+            int i=0;
+            
+            for (uint iq = 0; iq < Ncells; iq++){ // 1st BZ boundary, right block the dielectric matrix
+                for (uint g = nGs_existing; g < nGs_new; g++){
+                    for (uint g2 = 0; g2 <= g; g2++){
+                        indecesqg.row(i)(0) = iq;
+                        indecesqg.row(i)(1) = g;
+                        indecesqg.row(i)(2) = g2;
+                        i++;
+                    }
+                }
+            }
+
+            for (uint iq = 1; iq < Ncells; iq++){ // 2nd BZ boundary, right block the dielectric matrix
+                for (uint g = nGs_existing; g < nGs_new; g++){
+                    for (uint g2 = 0; g2 <= g; g2++){
+                        indecesqg.row(i)(0) = iq*Ncells;
+                        indecesqg.row(i)(1) = g;
+                        indecesqg.row(i)(2) = g2;
+                        i++;
+                    }
+                }
+            }
+
+            for (uint iq = 1; iq < Ncells/2; iq++){ // Centro-symmetric submesh of the full BZ mesh, right block the dielectric matrix
+                for (uint iq2 = 1; iq2 < Ncells; iq2++){    
+                    for (uint g = nGs_existing; g < nGs_new; g++){
+                        for (uint g2 = 0; g2 <= g; g2++){
+                                indecesqg.row(i)(0) = iq2 + iq*Ncells;
+                                indecesqg.row(i)(1) = g;
+                                indecesqg.row(i)(2) = g2;
+                                i++;
+                        }
+                    }
+                }
+            }
+
+            for (uint iq = 0; iq < Ncells/2; iq++){ // Centro-symmetric submesh of the full BZ mesh, right block of the dielectric matrix
+                for (uint g = nGs_existing; g < nGs_new; g++){
+                        for (uint g2 = 0; g2 <= g; g2++){
+                        indecesqg.row(i)(0) = 1 + iq + Ncells*Ncells/2;
+                        indecesqg.row(i)(1) = g;
+                        indecesqg.row(i)(2) = g2;
+                        i++;
+                    }
+                }
+            }
+
+        } else if (odd == 1) { // If Ncells is odd, the full BZ mesh is automatically center-symmetric
+            int i=0;
+            
+            for (uint iq = 0; iq < nq; iq++){
+                for (uint g = nGs_existing; g < nGs_new; g++){
+                        for (uint g2 = 0; g2 <= g; g2++){
+                        indecesqg.row(i)(0) = iq;
+                        indecesqg.row(i)(1) = g;
+                        indecesqg.row(i)(2) = g2;
+                        i++;
+                    }
+                }
+            }
+        }
+
+        if (odd == 0){
+
+            uint iq_test = 0;
+            arma::rowvec q_test = q_points.row(iq_test);
+            
+            for (uint ik = 0; ik < (2 * Ncells - 1); ik++)
+            {
+                uint iq = indecesqg.row(ik*nGs_new_combinations)(0);
+                arma::rowvec q = q_points.row(iq);
+
+                this->eigvalkqStack_ = this->eigvalkqStack_test.slice(iq);
+                this->eigveckqStack_ = this->eigveckqStack_test[iq];
+
+                #pragma omp parallel for
+                for (uint ig = 0; ig < nGs_new_combinations; ig++)
+                {
+                    uint g  = indecesqg.row(ig)(1);
+                    uint g2 = indecesqg.row(ig)(2);                    
+                                        
+                    arma::rowvec G = ReciprocalVectors.row(g);
+                    arma::rowvec G2 = ReciprocalVectors.row(g2);
+
+                    std::complex<double> Chi = 0.0;
+
+                    if (is_d_finite) {
+                        Chi = compute_quasi2D_PolarizabilityMatrixElement(q, G, G2, d);
+                    }
+                    else {
+                        Chi = compute_2D_PolarizabilityMatrixElement(q, G, G2);
+                    }                        
+                    double potentialg =  std::sqrt(coulomb_2D_FT(q + G)) * std::sqrt(coulomb_2D_FT(q + G2));                    
+
+                    double kroneckerdelta = g == g2 ? 1 : 0;
+
+                    std::complex<double> epsilon_gg2_element = kroneckerdelta - potentialg * Chi;
+
+                    this->epsilonmatrix_.slice(iq).row(g)(g2) = epsilon_gg2_element;
+                    this->epsilonmatrix_.slice(iq).row(g2)(g) = std::conj(epsilon_gg2_element);                           
+                }               
+            }
+
+            // Computes the dielectric matrix at the centrosymmetric submesh of the BZ            
+
+            uint iq_i = (2 * Ncells - 1);
+            uint ik_f = (Ncells - 1)*(Ncells - 2)/2 + Ncells/2;
+            for (uint ik = 0; ik < ik_f; ik++)
+            {
+                uint iq = indecesqg.row(iq_i*nGs_new_combinations + ik*nGs_new_combinations)(0);
+                arma::rowvec q = q_points.row(iq);
+
+                this->eigvalkqStack_ = this->eigvalkqStack_test.slice(iq);
+                this->eigveckqStack_ = this->eigveckqStack_test[iq];
+
+                uint negativeqindex = -1;
+
+                for (uint i = 0; i < Nqpoints; ++i)
+                {
+                    if (arma::norm(q + q_points.row(i)) < 1E-7)
+                    {
+                        negativeqindex = i;                        
+                        break;
+                    }
+                }
+
+                #pragma omp parallel for
+                for (uint ig = 0; ig < nGs_new_combinations; ig++)
+                {                    
+                    uint g  = indecesqg.row(ig)(1);
+                    uint g2 = indecesqg.row(ig)(2);                                       
+
+                    arma::rowvec G = ReciprocalVectors.row(g);
+                    arma::rowvec G2 = ReciprocalVectors.row(g2);
+                    
+                    uint negativeG = fetchReciprocalLatticeVector(-G);
+                    uint negativeG2 = fetchReciprocalLatticeVector(-G2);
+
+                    std::complex<double> Chi = 0.0;
+                    if (is_d_finite) {
+                        Chi = compute_quasi2D_PolarizabilityMatrixElement(q, G, G2, d);
+                    }
+                    else {
+                        Chi = compute_2D_PolarizabilityMatrixElement(q, G, G2);
+                    }        
+                    
+                    double potentialg  = std::sqrt(coulomb_2D_FT(q + G)) * std::sqrt(coulomb_2D_FT(q + G2));
+                    double potentialg2 = potentialg;
+
+                    double potentialnegativeG  = std::sqrt(coulomb_2D_FT(system->kpoints.row(negativeqindex) - G)) * std::sqrt(coulomb_2D_FT(system->kpoints.row(negativeqindex) - G2));
+                    double potentialnegativeG2 = potentialnegativeG;
+                    
+                    double kroneckerdelta = g == g2 ? 1 : 0;
+
+                    this->epsilonmatrix_.slice(iq).row(g)(g2) = kroneckerdelta - potentialg * Chi;
+                    this->epsilonmatrix_.slice(iq).row(g2)(g) = kroneckerdelta - potentialg2 * std::conj(Chi);
+
+                    this->epsilonmatrix_.slice(negativeqindex).row(negativeG2)(negativeG) = kroneckerdelta - potentialnegativeG2 * Chi;
+                    this->epsilonmatrix_.slice(negativeqindex).row(negativeG)(negativeG2) = kroneckerdelta - potentialnegativeG * std::conj(Chi);                             
+                }               
+            }
+        }
+        
+        if (odd == 1){
+            
+            for (uint ik = 0; ik < nq; ik++)
+            {
+                uint iq = indecesqg.row(ik*nGs_new_combinations)(0); 
+                arma::rowvec q = q_points.row(iq);
+
+                this->eigvalkqStack_ = this->eigvalkqStack_test.slice(iq);
+                this->eigveckqStack_ = this->eigveckqStack_test[iq];
+
+                #pragma omp parallel for
+                for (uint ig = 0; ig < nGs_new_combinations; ig++)
+                {
+                    uint g = indecesqg.row(ig)(1);
+                    uint g2 = indecesqg.row(ig)(2);
+
+                    arma::rowvec G = ReciprocalVectors.row(g);
+                    arma::rowvec G2 = ReciprocalVectors.row(g2);
+                    arma::rowvec q = q_points.row(iq);
+
+                    uint negativeG = fetchReciprocalLatticeVector(-G);
+                    uint negativeG2 = fetchReciprocalLatticeVector(-G2);
+
+                    this->eigvalkqStack_ = this->eigvalkqStack_test.slice(iq);
+                    this->eigveckqStack_ = this->eigveckqStack_test[iq];
+
+                    std::complex<double> Chi = 0.0;
+                    if (is_d_finite) {
+                        Chi = compute_quasi2D_PolarizabilityMatrixElement(q, G, G2, d);
+                    }
+                    else {
+                        Chi = compute_2D_PolarizabilityMatrixElement(q, G, G2);
+                    }
+
+                    this->Chimatrix_.slice(iq).row(g)(g2) = Chi;
+                    this->Chimatrix_.slice(iq).row(g2)(g) = std::conj(Chi);
+
+                    this->Chimatrix_.slice(Nktotal - iq - 1).row(negativeG2)(negativeG) = Chi;
+                    this->Chimatrix_.slice(Nktotal - iq - 1).row(negativeG)(negativeG2) = std::conj(Chi);
+
+                    double potentialg = std::sqrt(coulomb_2D_FT(q + G)) * std::sqrt(coulomb_2D_FT(q + G2));
+                    double potentialg2 = potentialg;
+
+                    double potentialnegativeG = std::sqrt(coulomb_2D_FT(q_points.row(Nktotal - iq - 1) - G)) * std::sqrt(coulomb_2D_FT(q_points.row(Nktotal - iq - 1) - G2));
+                    double potentialnegativeG2 = potentialnegativeG;
+                    
+                    double kroneckerdelta = g == g2 ? 1 : 0;
+
+                    this->epsilonmatrix_.slice(iq).row(g)(g2) = kroneckerdelta - potentialg * Chi;
+                    this->epsilonmatrix_.slice(iq).row(g2)(g) = kroneckerdelta - potentialg2 * std::conj(Chi);
+
+                    this->epsilonmatrix_.slice(Nktotal - iq - 1).row(negativeG2)(negativeG) = kroneckerdelta - potentialnegativeG2 * Chi;
+                    this->epsilonmatrix_.slice(Nktotal - iq - 1).row(negativeG)(negativeG2) = kroneckerdelta - potentialnegativeG * std::conj(Chi);
+                }                
+            }
+        }
+    }
+
+    auto stop_dielectric_matrix_mesh = high_resolution_clock::now();
+    auto duration_dielectric_matrix_mesh = duration_cast<milliseconds>(stop_dielectric_matrix_mesh - start);
+
+    std::cout << "Done. \nCalculation of dielectric matrix completed in " << duration_dielectric_matrix_mesh.count()/1000.0  << " s." << std::endl << std::flush;
+}
+
+/**
  * Method to compute the strictly 2D static polarizability matrix and dielectric matrix in a set of user specified q points. More useful for isotropic systems.
  * @return void
 */
