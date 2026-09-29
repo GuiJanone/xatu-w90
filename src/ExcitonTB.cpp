@@ -2583,22 +2583,15 @@ void ExcitonTB::compute_ScreenedPotential_regularization(bool is_system_isotropi
         return;
     }
 
+    // Bare over screened interaction at q0 for each potential; the head follows from it.
     if (this->potential_ == "coulomb"){
-
-        this->W00_at_0_ = 2 * ec * 1E10 / (2 * eps0 * q0_norm * system->unitCellArea);
-
-        std::cout << "W00(q = 0) = " << this->W00_at_0_ << " eV " << std::endl;
-
+        setRegularizedHead(q0_norm, coulomb_2D_FT(q0), 1.0);
         std::cout << "Done.\n" << std::endl;
         return;
     }
 
     if (this->potential_ == "keldysh"){
-
-        this->W00_at_0_ = (2 + this->r0*q0_norm) * ec * 1E10 / (2 * eps0 * q0_norm * system->unitCellArea);
-
-        std::cout << "W00(q = 0) = " << this->W00_at_0_ << " eV " << std::endl;
-
+        setRegularizedHead(q0_norm, coulomb_2D_FT(q0), 1 + this->r0*q0_norm);
         std::cout << "Done.\n" << std::endl;
         return;
     }
@@ -2688,8 +2681,24 @@ void ExcitonTB::compute_ScreenedPotential_regularization(bool is_system_isotropi
     const double Re_head_element_perp = is_system_isotropic ? Re_head_element
                                                             : macroscopicDielectric(arma::rowvec{-q0(1), q0(0), 0});
 
-    this->W00_at_0_ = (2 + 0.5*(Re_head_element + Re_head_element_perp - 2)) * ec * 1E10 / (2 * eps0 * q0_norm * system->unitCellArea);
-    std::cout << "W00(q = 0) = " << this->W00_at_0_ << " eV." << std::endl;
+    // epsilon_M(q0) = 1/[epsilon^-1(q0)]_00, averaged over the two directions.
+    setRegularizedHead(q0_norm, coulomb_2D_FT(q0), 0.5*(Re_head_element + Re_head_element_perp));
+}
+
+/**
+ * Sets the q = 0 head W00_at_0_ by the disk-average rule shared by every screening mode, and
+ * prints its inputs in one format.
+ * @param q0 Radius of the disk around Gamma, 1/Angstrom.
+ * @param V0 Bare 2D Coulomb interaction at q0, eV.
+ * @param epsilon The mode's bare over screened interaction at q0.
+ */
+void ExcitonTB::setRegularizedHead(double q0, double V0, double epsilon){
+    this->W00_at_0_ = regularizedHead(V0, epsilon);
+    const std::streamsize precision = std::cout.precision(10);
+    std::cout << "W00(q = 0) = " << this->W00_at_0_ << " eV (disk average: q0 = " << q0
+              << " 1/Angstrom, V(q0) = " << V0 << " eV, epsilon(q0) = " << epsilon
+              << ", x = " << epsilon - 1 << ")" << std::endl;
+    std::cout.precision(precision);
 }
 
 /**

@@ -58,20 +58,36 @@ Source locations:
 
 The existing `|q+G| < 1e-7` convention is retained: that bare Coulomb block is
 omitted. At q=0 the stored W head and wings are therefore zero. The BSE adds
-the existing scalar head prescription separately:
+the scalar head separately, by the rule every screening mode shares
+(`regularizedHead`, `setRegularizedHead`):
 
 ```text
-W00_at_0 = 2 Re[double thickness average of W00(q0,z,z')]
-q0 = percentage * nearest nonzero BSE mesh vector
+q0      = percentage * nearest nonzero BSE mesh vector
+V0      = bare 2D Coulomb interaction at q0
+epsilon = bare / screened interaction at q0, both in the mode's own contraction
+x       = epsilon - 1
+W00(0)  = 2 V0 ln(1 + x) / x
 ```
 
-The double average is analytic. `percentage=0` disables that scalar correction. This preserves the prescription;
-it does not establish its physical convergence. By default the interval is the
-extent of the atomic planes themselves. `zaverage.margin` (default 0) widens it by
-the same amount on both sides, and `zaverage.zmin`, `zaverage.zmax` replace the bound
-on their side; all three are used **only for this averaging interval**. A structure
-whose atoms all share one height needs a margin or both bounds. Nonzero-q W is
-independent of that interval.
+This is the disk average of W over |q| < q0 (Pedro's thesis, Eq. C.20), evaluated
+exactly for the Rytova-Keldysh form W = V/(1 + r0 q). At first order in x it is the
+thesis's Eq. C.21, (2 - x) V0; unlike that truncation it stays positive for x >= 2.
+For q2d_atomic, epsilon is the sum of the G=0 block of B over the sum of the G=0
+block of W at q0, i.e. every ordered pair of planes weighted equally, because the
+q=0 term multiplies plane-summed densities. No averaging window enters, so the
+`zaverage.*` keys do not affect q2d_atomic. The other modes use: coulomb,
+epsilon = 1 (head 2 V0); keldysh, 1 + r0 q0; 2d and q2d_legacy, epsilon_M(q0)
+averaged over q0 and the perpendicular direction; q2d_averaged, its window-averaged
+bare over screened interaction. The log prints V0, epsilon, x and the head.
+
+The head enters the BSE as -W00(0)/N_k times the identity, so it shifts every
+exciton level rigidly and changes neither splittings, wavefunctions nor oscillator
+strengths. This replaces two earlier conventions: 2 W(q0) in the atomic modes,
+which screens at the disk edge and depended on the averaging window, and
+(2 + x) V0 in 2d, q2d_legacy and keldysh, which carries the sign slip in the text
+after the thesis's Eq. (6.18). `percentage=0` disables the head. The formula
+assumes W keeps the Keldysh form inside the disk; for very thick slabs at small N
+a numerical disk average of W may be needed.
 
 The distinct `*_q2d_atomic.dat` format exports the plane heights, G vectors, q
 points, and `P`, `B`, `R`, `W`, `epsilon_at=I-BP`, and
@@ -201,9 +217,8 @@ would change the eigenvector and mix a wavefunction change into the difference.
 `E_sum_V` is therefore the bare operator's expectation value on the screened
 exciton state. It is not an exciton energy and not a binding energy.
 
-The `q=0` treatment is shared by construction. `averageAtomicHead` returns
-`c*bareFactor + a^T R a`, so the bare head is the same call with `R` zeroed, at
-the same `q0`, interval and prefactor. Neither head can drift from the other.
+The `q=0` treatment is shared by construction: the bare head is the same rule with
+no screening (epsilon = 1), i.e. 2 V0 at the same `q0`.
 
 Output goes to `<label>_zdecomposition.dat` in the
 `xatu_q2d_atomic_zdecomposition_v4` format: the plane and state counts, the plane

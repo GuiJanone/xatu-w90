@@ -116,10 +116,16 @@ static std::unique_ptr<xatu::ScreeningConfiguration> screeningConfig(const std::
     s->screeningInfo.zaverage_zmax=2;
     return s;
 }
+// A nonnegative margin replaces the explicit [-2,2] averaging window by the planes plus margin.
 static arma::cx_mat smallBSE(const xatu::SystemConfiguration& model,const std::string& mode,
-                            double percentage,arma::rowvec Q={0,0,0},double cutoff=0) {
+                            double percentage,arma::rowvec Q={0,0,0},double cutoff=0,double margin=-1) {
     auto e=excitonConfig(); e->excitonInfo.percentage=percentage; e->excitonInfo.Q=Q;
     auto s=screeningConfig(mode);
+    if (margin>=0) {
+        s->screeningInfo.zaverage_zmin=std::numeric_limits<double>::quiet_NaN();
+        s->screeningInfo.zaverage_zmax=std::numeric_limits<double>::quiet_NaN();
+        s->screeningInfo.zaverage_margin=margin;
+    }
     e->excitonInfo.Gc_ReciprocalVectors=cutoff; s->screeningInfo.Gcutoff=cutoff;
     xatu::ExcitonTB x(model,*e,*s);
     x.brillouinZoneMesh(3);
@@ -165,6 +171,39 @@ static arma::cx_mat averagedToy(const xatu::SystemConfiguration& model) {
     return inverse;
 }
 
+static void headRegularization() {
+    // The head is the disk average of W over |q| < q0. For W = V/(1 + r0 q) with V = V0 q0/q it is
+    // (2 V0/q0) int_0^q0 dq/(1 + r0 q) = 2 V0 int_0^1 dt/(1 + x t), here by the midpoint rule.
+    const double V0=7.0;
+    for (double x:{0.0,0.2,1.0,3.0}) {
+        const int n=200000;
+        double sum=0;
+        for (int i=0;i<n;++i) sum+=1.0/(1+x*(i+0.5)/n);
+        const double numerical=2*V0*sum/n;
+        require(std::abs(xatu::regularizedHead(V0,1+x)-numerical)<1e-9*numerical,"head is not the disk average of a Keldysh W");
+    }
+    require(xatu::regularizedHead(V0,1.0)==2*V0,"unscreened head must be the bare disk average 2 V0");
+    // First order in x it must be Eq. C.21 of Pedro's thesis, (2 - x) V0.
+    const double x=1e-3;
+    require(std::abs(xatu::regularizedHead(V0,1+x)-(2-x)*V0)<V0*x*x,"head does not reduce to Eq. C.21");
+
+    // One atomic plane: 2d and q2d_atomic describe the same response, so with one head rule
+    // their BSE Hamiltonians must agree, head included.
+    xatu::SystemConfiguration flat("examples/material_models/hBN.model");
+    const double singlePlane=rel(smallBSE(flat,"q2d_atomic",0.5),smallBSE(flat,"2d",0.5));
+    std::cout << "single plane: q2d_atomic vs 2d BSE relative difference " << singlePlane << std::endl;
+    require(singlePlane<1e-6,"single-plane q2d_atomic and 2d heads disagree");
+
+    // The q2d_atomic head uses no averaging window, so neither the window nor a margin moves it.
+    xatu::SystemConfiguration buckled("examples/material_models/hBN.model");
+    buckled.systemInfo.motif(0,2)=-0.7; buckled.systemInfo.motif(1,2)=0.7;
+    const arma::cx_mat windowed=smallBSE(buckled,"q2d_atomic",0.5);
+    require(rel(smallBSE(buckled,"q2d_atomic",0.5,{0,0,0},0,0.0),windowed)<1e-14 &&
+            rel(smallBSE(buckled,"q2d_atomic",0.5,{0,0,0},0,1.5),windowed)<1e-14,
+            "q2d_atomic head depends on the averaging window");
+    std::cout << "PASS head regularization: Keldysh disk average, Eq. C.21 limit, single-plane 2d = q2d_atomic, window independence\n";
+}
+
 static void small() {
     xatu::SystemConfiguration model("examples/material_models/hBN.model");
     // Buckled two-plane toy model: deliberately exercises interplane W and phases.
@@ -180,14 +219,20 @@ static void small() {
     // The atomic BSE was validated against an independent z-continuous solver (the Chebyshev
     // backend, tag chebyshev-final): Gamma to 1.4e-4, seven-G finite Q to 6.2e-5. These stored
     // Hamiltonians are from that validated build, so the check survives the solver's removal.
+    // They carry the q=0 head of that build, 2 W(q0); the head enters the BSE as a constant times
+    // the identity, so everything else must still match exactly once that constant is removed.
     const std::vector<std::pair<std::string,arma::cx_mat>> references={
         {"test/data/atomic_bse_reference_gamma.bin",smallBSE(model,"q2d_atomic",0.5)},
         {"test/data/atomic_bse_reference_finiteQ_G7.bin",smallBSE(model,"q2d_atomic",0.5,{0.1,0.02,0},3.0)}};
     for (const auto& [path,hamiltonian]:references) {
         arma::cx_mat reference;
         require(reference.load(path,arma::arma_binary),"missing atomic BSE reference "+path);
-        const double error=rel(hamiltonian,reference);
-        std::cout << "atomic BSE vs validated reference " << path << ": " << error << std::endl;
+        const arma::cx_mat difference=hamiltonian-reference;
+        const std::complex<double> headShift=arma::mean(difference.diag());
+        const arma::cx_mat residual=difference-headShift*arma::eye<arma::cx_mat>(difference.n_rows,difference.n_cols);
+        const double error=arma::norm(residual,"fro")/arma::norm(reference,"fro");
+        std::cout << "atomic BSE vs validated reference " << path << ": " << error
+                  << " after removing the head shift " << std::real(headShift) << " eV" << std::endl;
         require(error<1e-10,"atomic BSE moved away from the validated reference "+path);
     }
     auto e=excitonConfig(); auto s=screeningConfig("q2d_atomic");
@@ -413,7 +458,7 @@ static void bench(const std::string& directory) {
 int main(int argc,char** argv) {
     try {
         const std::string task=argc>1?argv[1]:"unit";
-        if(task=="unit") { algebra(); small(); zdecomposition(); }
+        if(task=="unit") { algebra(); headRegularization(); small(); zdecomposition(); }
         else if(task=="bench" && argc==3) { bench(argv[2]); }
         else if(task=="mos2" && argc==5) {
             xatu::Wannier90Configuration model(argv[2],std::stoi(argv[3]));

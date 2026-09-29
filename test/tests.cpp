@@ -1197,8 +1197,10 @@ TEST(ScreeningTest, hBNDFTExciton){
 
     auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
     
-    std::vector<std::vector<double>> expectedEnergies = {{3.696992, 1}, 
-                                                         {3.730510, 1}};
+    // q = 0 head by the disk-average rule, 2 V0 ln(1 + x)/x. The earlier (2 + x) V0 head gave
+    // 3.696992 and 3.730510: every level differs by exactly (W00_old - W00_new)/N_k.
+    std::vector<std::vector<double>> expectedEnergies = {{4.395420, 1}, 
+                                                         {4.428938, 1}};
                                                          
     for(uint i = 0; i < energies.size(); i++){
         EXPECT_NEAR(energies[i][0], expectedEnergies[i][0], 1E-4);

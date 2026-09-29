@@ -321,6 +321,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::cx_mat bareCoulombKernel(const arma::rowvec&, const arma::vec&, const arma::vec&) const;
         void buildAtomicWStack();
         void computeAtomicRegularization();
+        void setRegularizedHead(double q0, double V0, double epsilon);
         // The trailing pointers are optional diagnostic outputs: the z-plane-resolved
         // decomposition of the returned screened scalar, and the bare-kernel counterparts of
         // both. All are null on the production path, which is then bit-for-bit unchanged.

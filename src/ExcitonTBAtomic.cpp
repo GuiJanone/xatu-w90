@@ -179,21 +179,29 @@ void ExcitonTB::computeAtomicRegularization() {
     const arma::rowvec q0=percentage_*ks.row(1);
     const double k=arma::norm(q0);
     if (k<1e-7) throw std::invalid_argument("Atomic regularization q0 falls inside the omitted singular block.");
-    const std::array<double,2> interval=atomicAveragingInterval("q2d_atomic W00(q=0)");
-    const double lo=interval[0], hi=interval[1];
     const auto result=computeAtomicAtQ(q0);
-    W00_at_0_=2*std::real(averageAtomicHead(result,atomicPlaneZ_,k,coulomb_2D_FT(q0),lo,hi));
+    // The mode's own bare and screened scalar interaction at q0, whose ratio is epsilon(q0).
+    double bare=0, screened=0;
+    if (screeningMode_=="q2d_averaged") {
+        // Both coordinates averaged over the window, as in the Wbar the BSE contracts.
+        // averageAtomicHead returns c*bareFactor + a^T R a, so zeroing R leaves the bare part.
+        const std::array<double,2> interval=atomicAveragingInterval("q2d_averaged W00(q=0)");
+        AtomicScreeningResult bareResult=result;
+        bareResult.R.zeros();
+        bare=std::real(averageAtomicHead(bareResult,atomicPlaneZ_,k,coulomb_2D_FT(q0),interval[0],interval[1]));
+        screened=std::real(averageAtomicHead(result,atomicPlaneZ_,k,coulomb_2D_FT(q0),interval[0],interval[1]));
+    }
+    else {
+        // The q=0 term multiplies plane-summed densities, so weight every ordered pair of planes
+        // equally in the G=0 block. No averaging window enters.
+        const arma::uword n=atomicPlaneZ_.n_elem;
+        bare=arma::accu(arma::real(result.B.submat(0,0,n-1,n-1)));
+        screened=arma::accu(arma::real(result.W.submat(0,0,n-1,n-1)));
+    }
+    setRegularizedHead(k,coulomb_2D_FT(q0),bare/screened);
     if (!std::isfinite(W00_at_0_)) throw std::runtime_error("Non-finite atomic q=0 regularization.");
-    // Bare counterpart for the optional diagnostic: averageAtomicHead returns
-    // c*bareFactor + a^T R a, so zeroing R leaves exactly the bare double average. Reusing the
-    // same routine, q0, interval and prefactor is what keeps the W and V q=0 conventions from
-    // drifting apart; nothing here touches W00_at_0_ or the production BSE.
-    AtomicScreeningResult bareResult=result;
-    bareResult.R.zeros();
-    V00_at_0_=2*std::real(averageAtomicHead(bareResult,atomicPlaneZ_,k,coulomb_2D_FT(q0),lo,hi));
-    if (!std::isfinite(V00_at_0_)) throw std::runtime_error("Non-finite bare atomic q=0 head.");
-    std::cout << "q2d_atomic scalar W00(q=0): " << W00_at_0_ << " eV (bare V00: " << V00_at_0_
-              << " eV); q0=" << k << std::endl;
+    // Bare counterpart for the optional z-plane diagnostic: the same rule with no screening.
+    V00_at_0_=regularizedHead(coulomb_2D_FT(q0),1.0);
 }
 
 void ExcitonTB::writeAtomicScreening(const std::string& filename) const {

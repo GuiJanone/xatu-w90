@@ -177,5 +177,22 @@ bool checkIfTriangular(const arma::cx_mat& matrix){
 	return (matrix.is_trimatu() != matrix.is_trimatl());
 }
 
+/**
+ * Regularized q = 0 head of the screened interaction: the average of W over the disk |q| < q0
+ * (Pedro's thesis, Eq. C.20), evaluated exactly for the Rytova-Keldysh form W = V/(1 + r0 q).
+ * With x = r0 q0 = epsilon - 1 it is 2 V0 ln(1 + x)/x, which is 2 V0 for x = 0 and reduces to
+ * Eq. C.21, (2 - x) V0, at first order in x. Unlike that truncation it stays positive for x >= 2.
+ * @param V0 Bare 2D Coulomb interaction at q0, eV.
+ * @param epsilon Bare over screened interaction at q0, the same contraction for both.
+ * @return W00(q = 0), eV.
+ */
+double regularizedHead(double V0, double epsilon){
+    if (!std::isfinite(V0) || !std::isfinite(epsilon) || epsilon <= 0){
+        throw std::invalid_argument("regularizedHead: V0 and a positive epsilon are required.");
+    }
+    const double x = epsilon - 1;
+    const double diskFactor = std::abs(x) < 1E-8 ? 1 - x/2 : std::log1p(x)/x;
+    return 2*V0*diskFactor;
+}
 
 }

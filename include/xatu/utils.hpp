@@ -29,6 +29,9 @@ void writeDensityOfStates(const arma::mat&, double, FILE*);
 /* Matrix properties */
 bool checkIfTriangular(const arma::cx_mat&);
 
+/* Screening */
+double regularizedHead(double V0, double epsilon);
+
 /** Routine to pretty print the eigenenergies from the BSE calculation. Computes number of degenerate states 
 * corresponding to each energy level. 
 * @param results Unique pointer to Result object

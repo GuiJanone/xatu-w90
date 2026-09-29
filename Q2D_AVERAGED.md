@@ -74,9 +74,9 @@ Hermitian for G != G', and applied a `thickness` factor on top. Its q=0 head cam
 from the strict-2D polarizability, a different screening model. That combination
 gave unphysical exciton energies; runs made with it should be discarded.
 
-Now the finite-q elements come from Wbar with no further factors, and the q=0
-head is the `q2d_atomic` regularization: 2 Re of the double z average of W at
-q0, on the same interval (`averageAtomicHead`, which equals Wbar[0,0](q0)).
+Now the finite-q elements come from Wbar with no further factors. The q=0 head
+follows the rule shared by every mode (see `ATOMIC_Q2D.md`), with epsilon(q0) the
+window-averaged bare interaction over Wbar[0,0](q0), on the same interval.
 `computeAveragedDielectricMatrix` checks that each Wbar is Hermitian to 1e-10
 relative and fails otherwise; it does not Hermitize. The BSE requires Wbar on
 exactly the BSE k mesh. Dielectric outputs (M, inverse(M)) are unchanged. This
