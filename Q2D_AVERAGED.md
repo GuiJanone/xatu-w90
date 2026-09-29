@@ -18,8 +18,7 @@ epsilon_effective = solve(M, I)    # paired G-space dielectric output
 The previous implementation computed epsilon_old = I-J_N P T and then
 inverted that reduced matrix. It discarded feedback through nonuniform
 vertical fields. The new method integrates the point-density distributions
-analytically; no Chebyshev grid or polynomial reconstruction enters the solve
-or average. In-plane local-field channels are retained in R before projection.
+analytically, in both the solve and the average. In-plane local-field channels are retained in R before projection.
 
 ## Inputs and outputs
 
@@ -39,18 +38,15 @@ or average. In-plane local-field channels are retained in R before projection.
   requires both bounds explicitly. `zaverage.margin` is rejected in this mode
   rather than silently widening the interval, because the off-diagonal entries of
   the projected response scale as 1/(zmax-zmin). `thickness` is not the averaging
-  width in this mode. The legacy `cheb.zmin`/`cheb.zmax` spellings still parse.
-- `cheb.order` is ignored and may be zero or omitted. `q2d_chebyshev` still
-  requires a positive order. Atomic averaging currently requires lattice gauge
-  and reciprocal-space mode.
+  width in this mode. The former `cheb.*` keys are rejected with an error.
+- Atomic averaging currently requires lattice gauge and reciprocal-space mode.
 - The existing |q+G| < 1e-7 zero-prefactor convention remains: the projected
   inverse head is 1 at exactly q=0. Fit slopes at small **nonzero** q; this is
   not a newly derived Gamma prescription.
 
 The public API is `computeAveragedDielectricMatrix(qPointsOrFilename)`.
-The original `compute_chebyshev_AveragedDielectricMatrix` names forward to it
-for source compatibility. Both paired matrices are populated; calling the
-existing `invertDielectricMatrix()` remains valid.
+Both paired matrices are populated; calling the existing `invertDielectricMatrix()`
+remains valid.
 
 This scalar is for a uniform external potential and the specified observation
 interval. It is not a universal replacement for W between arbitrary charge
@@ -88,9 +84,9 @@ is still a uniform-z approximation; its energies need not match `q2d_atomic`.
 `test/atomic_screening.cpp` checks the analytic inverse average against an
 independent potential-space solve followed by numerical integration, including
 complex local fields, vacuum, translation and omitted-singular-head limits.
-A buckled hBN toy verifies the public averaged API, zero/96 order independence,
-Gamma, seven G channels, multiple q points, paired file outputs and compatibility
-aliases. The same suite retains the existing atomic BSE regressions.
+A buckled hBN toy verifies the public averaged API, Gamma, seven G channels,
+multiple q points and paired file outputs. The same suite retains the existing
+atomic BSE regressions.
 
 The MoS2 production-mode sweep is compared against the independent analytic
 postprocessing of all 60 native qx/qy results in `atomic_averaged_sweep`, checking

@@ -67,18 +67,18 @@ void ScreeningConfiguration::parseContent(){
         else if(arg == "screening.mode"){
             screeningInfo.screeningMode = parseWord(content[0]);
         }
-        else if(arg == "cheb.order"){
-            screeningInfo.cheb_order = parseScalar<int>(content[0]);
+        else if(arg == "zaverage.zmin"){
+            screeningInfo.zaverage_zmin = parseScalar<double>(content[0]);
         }
-        else if(arg == "zaverage.zmin" || arg == "cheb.zmin"){
-            screeningInfo.cheb_zmin = parseScalar<double>(content[0]);
+        else if(arg == "zaverage.zmax"){
+            screeningInfo.zaverage_zmax = parseScalar<double>(content[0]);
         }
-        else if(arg == "zaverage.zmax" || arg == "cheb.zmax"){
-            screeningInfo.cheb_zmax = parseScalar<double>(content[0]);
-        }
-        else if(arg == "zaverage.margin" || arg == "cheb.margin"){
-            screeningInfo.cheb_margin = parseScalar<double>(content[0]);
-            screeningInfo.cheb_margin_set = true;
+        // Removed with the Chebyshev backend. Rejected rather than skipped, because a skipped
+        // 'cheb.zmin'/'cheb.zmax' would silently change the averaging interval.
+        else if(arg.rfind("cheb.", 0) == 0 || arg == "zaverage.margin"){
+            throw std::invalid_argument("'" + arg + "' is no longer supported: q2d_chebyshev was removed and "
+                "the atomic modes average over the atomic planes. Use 'zaverage.zmin' and "
+                "'zaverage.zmax' to set the interval, and delete any 'cheb.order' or margin key.");
         }
         else if(arg == "gcutoff"){
             screeningInfo.Gcutoff = parseScalar<double>(content[0]);
@@ -140,21 +140,11 @@ void ScreeningConfiguration::checkContentCoherence(){
     if(screeningInfo.d < 0){
         throw std::invalid_argument("The thickness of the material must not be negative.");
     }
-    if(screeningInfo.screeningMode != "2d" && screeningInfo.screeningMode != "q2d_legacy" && screeningInfo.screeningMode != "q2d_averaged" && screeningInfo.screeningMode != "q2d_chebyshev" && screeningInfo.screeningMode != "q2d_atomic"){
-        throw std::logic_error("'screening.mode' must be '2d', 'q2d_legacy', 'q2d_averaged', 'q2d_chebyshev' or 'q2d_atomic'");
+    if(screeningInfo.screeningMode != "2d" && screeningInfo.screeningMode != "q2d_legacy" && screeningInfo.screeningMode != "q2d_averaged" && screeningInfo.screeningMode != "q2d_atomic"){
+        throw std::logic_error("'screening.mode' must be '2d', 'q2d_legacy', 'q2d_averaged' or 'q2d_atomic'");
     }
     if(screeningInfo.screeningMode == "q2d_legacy" && screeningInfo.d <= 0){
         throw std::invalid_argument("'thickness' must be positive when screening.mode = q2d_legacy.");
-    }
-    if((screeningInfo.cheb_margin_set || screeningInfo.screeningMode == "q2d_chebyshev") && screeningInfo.cheb_margin <= 0){
-        throw std::invalid_argument("'zaverage.margin' must be positive.");
-    }
-    const bool atomicMode = screeningInfo.screeningMode == "q2d_atomic" || screeningInfo.screeningMode == "q2d_averaged";
-    if(screeningInfo.cheb_margin_set && atomicMode){
-        throw std::invalid_argument("'zaverage.margin' is not used by q2d_atomic or q2d_averaged, which average over the atomic extent. Set 'zaverage.zmin' and 'zaverage.zmax' to choose another interval.");
-    }
-    if(screeningInfo.screeningMode == "q2d_chebyshev" && screeningInfo.cheb_order <= 0){
-        throw std::invalid_argument("'cheb.order' must be positive when screening.mode = q2d_chebyshev.");
     }
     for(arma::uword i = 0; i < screeningInfo.zdecomposition_states.n_elem; ++i){
         if(screeningInfo.zdecomposition_states(i) < 1){

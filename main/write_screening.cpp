@@ -77,11 +77,6 @@ int main(int argc, char* argv[]){
             exciton.writeDielectricMatrix(rawname + "_epsilon.dat");
             return 0;
         }
-        if (screeningMode == "q2d_chebyshev") {
-            exciton.compute_chebyshev_DielectricOperator(q_points_file);
-            exciton.writeChebyshevDielectricOperator(rawname + "_q2d_cheb_epsilon.dat");
-            return 0;
-        }
     }
 
     if (screeningFunction == "inversedielectric") {
@@ -95,12 +90,6 @@ int main(int argc, char* argv[]){
             exciton.computeAveragedDielectricMatrix(q_points_file);
             exciton.invertDielectricMatrix();
             exciton.writeInverseDielectricMatrix(rawname + "_invepsilon.dat");
-            return 0;
-        }
-        if (screeningMode == "q2d_chebyshev") {
-            exciton.compute_chebyshev_DielectricOperator(q_points_file);
-            exciton.invertDielectricMatrix();
-            exciton.writeChebyshevInverseDielectricOperator(rawname + "_q2d_cheb_invepsilon.dat");
             return 0;
         }
     }

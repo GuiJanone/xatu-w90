@@ -93,47 +93,6 @@ static void algebra() {
 
 // The point of extracting the grid: it can now be built and checked from a bare vector of
 // heights, with no ExcitonTB, no configuration and no system.
-static void chebyshevGrid() {
-    const arma::vec z={-1.2,-0.4,0.0,0.4,1.2};
-    for (int Nz : {4,16,31}) {
-        const xatu::ChebGrid grid=xatu::makeChebGrid(z,Nz,-2.0,2.0);
-        require(grid.Nz==Nz && grid.zmin==-2.0 && grid.zmax==2.0,"grid interval and order");
-        require(grid.x_nodes.n_elem==(arma::uword)Nz && grid.z_nodes.n_elem==(arma::uword)Nz,"node counts");
-        require(grid.C.n_rows==(arma::uword)Nz && grid.Cinv.n_rows==(arma::uword)Nz,"Chebyshev matrix size");
-        require(grid.atomChebEval.n_rows==z.n_elem && grid.atomDelta.n_rows==z.n_elem,"per-centre rows");
-        require(grid.z_nodes.min()>=grid.zmin && grid.z_nodes.max()<=grid.zmax,"nodes inside the interval");
-        require(rel(arma::cx_mat(grid.C*grid.Cinv,arma::mat(Nz,Nz,arma::fill::zeros)),
-                    arma::cx_mat(arma::eye<arma::mat>(Nz,Nz),arma::mat(Nz,Nz,arma::fill::zeros)))<1e-10,
-                "Cinv is not the inverse of C");
-
-        // Eq.(1.16): sum_j w(j) atomDelta(a,j) C(j,n) == atomChebEval(a,n).
-        double worst=0;
-        for (arma::uword a=0;a<z.n_elem;++a)
-            for (int n=0;n<Nz;++n) {
-                double reconstructed=0;
-                for (int j=0;j<Nz;++j) reconstructed+=grid.weights(j)*grid.atomDelta(a,j)*grid.C(j,n);
-                worst=std::max(worst,std::abs(reconstructed-grid.atomChebEval(a,n)));
-            }
-        require(worst<1e-10,"Eq.(1.16) collocation identity");
-        // The shipped validator must agree that this grid is sound.
-        xatu::validateChebGrid(grid,z);
-        std::cout << "  cheb grid Nz=" << Nz << " max Eq.(1.16) error " << worst << std::endl;
-    }
-
-    // Rejections: the free function guards its own preconditions.
-    auto rejects=[&](const char* what,const arma::vec& zz,int Nz,double lo,double hi) {
-        bool threw=false;
-        try { xatu::makeChebGrid(zz,Nz,lo,hi); } catch(const std::exception&) { threw=true; }
-        require(threw,what);
-    };
-    rejects("non-positive order must be rejected",z,0,-2.0,2.0);
-    rejects("empty interval must be rejected",z,8,2.0,2.0);
-    rejects("inverted interval must be rejected",z,8,2.0,-2.0);
-    rejects("a centre outside the interval must be rejected",z,8,-1.0,1.0);
-    rejects("empty height list must be rejected",arma::vec{},8,-2.0,2.0);
-    std::cout << "PASS Chebyshev grid construction, Eq.(1.16) and precondition guards\n";
-}
-
 static std::unique_ptr<xatu::ExcitonConfiguration> excitonConfig() {
     std::unique_ptr<xatu::ExcitonConfiguration> e(new xatu::ExcitonConfiguration("examples/excitonconfig/hBN_spinless.txt"));
     e->excitonInfo.ncell=3;
@@ -144,7 +103,7 @@ static std::unique_ptr<xatu::ExcitonConfiguration> excitonConfig() {
     e->excitonInfo.percentage=0.5;
     return e;
 }
-static std::unique_ptr<xatu::ScreeningConfiguration> screeningConfig(const std::string& mode,int order=0) {
+static std::unique_ptr<xatu::ScreeningConfiguration> screeningConfig(const std::string& mode) {
     std::unique_ptr<xatu::ScreeningConfiguration> s(new xatu::ScreeningConfiguration("examples/screeningconfig/hBN_DFT_screening.txt"));
     s->screeningInfo.function="exciton";
     s->screeningInfo.screeningMode=mode;
@@ -153,15 +112,14 @@ static std::unique_ptr<xatu::ScreeningConfiguration> screeningConfig(const std::
     s->screeningInfo.ncbands=1;
     s->screeningInfo.Gcutoff=0;
     s->screeningInfo.spin=false;
-    s->screeningInfo.cheb_order=order;
-    s->screeningInfo.cheb_zmin=-2;
-    s->screeningInfo.cheb_zmax=2;
+    s->screeningInfo.zaverage_zmin=-2;
+    s->screeningInfo.zaverage_zmax=2;
     return s;
 }
-static arma::cx_mat smallBSE(const xatu::SystemConfiguration& model,const std::string& mode,int order,
+static arma::cx_mat smallBSE(const xatu::SystemConfiguration& model,const std::string& mode,
                             double percentage,arma::rowvec Q={0,0,0},double cutoff=0) {
     auto e=excitonConfig(); e->excitonInfo.percentage=percentage; e->excitonInfo.Q=Q;
-    auto s=screeningConfig(mode,order);
+    auto s=screeningConfig(mode);
     e->excitonInfo.Gc_ReciprocalVectors=cutoff; s->screeningInfo.Gcutoff=cutoff;
     xatu::ExcitonTB x(model,*e,*s);
     x.brillouinZoneMesh(3);
@@ -173,24 +131,22 @@ static arma::cx_mat smallBSE(const xatu::SystemConfiguration& model,const std::s
         x.computeAveragedDielectricMatrix(x.system->kpoints);
         x.invertDielectricMatrix();
     }
-    else if (mode!="q2d_atomic" && mode!="q2d_chebyshev") {
+    else if (mode!="q2d_atomic") {
         x.compute_2D_DielectricMatrix();
         x.invertDielectricMatrix();
     }
     x.BShamiltonian();
     require(x.HBS.is_finite() && rel(x.HBS,x.HBS.t())<1e-13,"small BSE not finite/Hermitian");
     arma::vec energies; require(arma::eig_sym(energies,x.HBS),"BSE diagonalization failed");
-    std::cout << "BSE " << mode << " N=" << order << " percentage=" << percentage << " lowest=" << energies(0) << std::endl;
+    std::cout << "BSE " << mode << " percentage=" << percentage << " lowest=" << energies(0) << std::endl;
     return x.HBS;
 }
-static arma::cx_mat averagedToy(const xatu::SystemConfiguration& model,int order,bool alias=false) {
+static arma::cx_mat averagedToy(const xatu::SystemConfiguration& model) {
     auto e=excitonConfig();
     xatu::ScreeningConfiguration s("examples/screeningconfig/hBN_q2d_averaged_screening.txt");
-    s.screeningInfo.cheb_order=order;
     xatu::ExcitonTB x(model,*e,s);x.brillouinZoneMesh(3);x.initializeHamiltonian();
     const arma::mat qs={{0.2,0,0},{0,0.2,0},{0,0,0}};
-    if (alias) x.compute_chebyshev_AveragedDielectricMatrix(qs);
-    else x.computeAveragedDielectricMatrix(qs);
+    x.computeAveragedDielectricMatrix(qs);
     x.writeInverseDielectricMatrix("atomic_averaged_inverse.dat");
     arma::mat raw;require(raw.load("atomic_averaged_inverse.dat",arma::raw_ascii),"projected inverse output missing");
     const arma::uvec re=arma::regspace<arma::uvec>(0,2,raw.n_cols-2),im=re+1;
@@ -209,65 +165,31 @@ static arma::cx_mat averagedToy(const xatu::SystemConfiguration& model,int order
     return inverse;
 }
 
-// The atomic backend clears its screening cache when an input it depends on changes, and
-// small() checks that. The Chebyshev backend has the same cache and the same early return
-// on chebWStackReady_, so changing the q=0 percentage must equally force W to be rebuilt.
-static void chebyshevLifecycle() {
-    // SystemConfiguration holds an ifstream and is not copyable, so build it here.
-    xatu::SystemConfiguration model("examples/material_models/hBN.model");
-    model.systemInfo.motif(0,2)=-0.7; model.systemInfo.motif(1,2)=0.7;
-    auto e=excitonConfig(); auto s=screeningConfig("q2d_chebyshev",16);
-    e->excitonInfo.percentage=0.5;
-    xatu::ExcitonTB x(model,*e,*s);
-    x.brillouinZoneMesh(3); x.initializeHamiltonian();
-    x.BShamiltonian();
-    const arma::cx_mat before=x.HBS;
-    require(before.is_finite(),"chebyshev lifecycle: first Hamiltonian is not finite");
-
-    // Only the q=0 head prescription changes. It is recomputed inside the same
-    // if (!chebWStackReady_) block that rebuilds W, so a stale ready flag hides it.
-    x.setPercentage(0.25);
-    x.BShamiltonian();
-    require(rel(x.HBS,before)>1e-10,
-            "q2d_chebyshev reused a screened interaction built with the old percentage");
-
-    // Disabling the head entirely must also be visible.
-    x.setPercentage(0.0);
-    x.BShamiltonian();
-    require(rel(x.HBS,before)>1e-10,
-            "q2d_chebyshev reused a screened interaction after the q=0 head was disabled");
-    std::cout << "PASS q2d_chebyshev screening cache lifecycle\n";
-}
-
 static void small() {
     xatu::SystemConfiguration model("examples/material_models/hBN.model");
     // Buckled two-plane toy model: deliberately exercises interplane W and phases.
     model.systemInfo.motif(0,2)=-0.7; model.systemInfo.motif(1,2)=0.7;
-    const auto averaged=averagedToy(model,0);
-    require(rel(averagedToy(model,96,true),averaged)<1e-13,"q2d_averaged depends on Chebyshev order or legacy API name");
-    std::cout << "PASS inverse-first averaged API, parser, order independence, multi-q exports and Gamma\n";
+    averagedToy(model);
+    std::cout << "PASS inverse-first averaged API, parser, multi-q exports and Gamma\n";
     // Averaged-mode BSE runs through the main/xatu.cpp sequence, including the
     // invertDielectricMatrix call that clears the screening cache.
-    smallBSE(model,"q2d_averaged",0,0.5);
-    smallBSE(model,"q2d_averaged",0,0.5,{0.1,0.02,0},3.0);
-    const auto exact=smallBSE(model,"q2d_atomic",0,0.5);
-    require(rel(smallBSE(model,"q2d_atomic",96,0.5),exact)<1e-13,"atomic BSE depends on unused Chebyshev order");
-    double coarse=0;
-    for(int n:{16,48,96}) {
-        const double error=rel(smallBSE(model,"q2d_chebyshev",n,0.5),exact);
-        std::cout << "Chebyshev-to-atomic BSE relative error N=" << n << ": " << error << std::endl;
-        // Polynomial representation of delta sheets need not converge monotonically.
-        if (n==16) coarse=error;
-        else require(error<coarse/10 && error<5e-4,"high-order BSE did not approach atomic result");
+    smallBSE(model,"q2d_averaged",0.5);
+    smallBSE(model,"q2d_averaged",0.5,{0.1,0.02,0},3.0);
+    smallBSE(model,"q2d_atomic",0);
+    smallBSE(model,"q2d_atomic",0.5,{0.1,0.02,0});
+    // The atomic BSE was validated against an independent z-continuous solver (the Chebyshev
+    // backend, tag chebyshev-final): Gamma to 1.4e-4, seven-G finite Q to 6.2e-5. These stored
+    // Hamiltonians are from that validated build, so the check survives the solver's removal.
+    const std::vector<std::pair<std::string,arma::cx_mat>> references={
+        {"test/data/atomic_bse_reference_gamma.bin",smallBSE(model,"q2d_atomic",0.5)},
+        {"test/data/atomic_bse_reference_finiteQ_G7.bin",smallBSE(model,"q2d_atomic",0.5,{0.1,0.02,0},3.0)}};
+    for (const auto& [path,hamiltonian]:references) {
+        arma::cx_mat reference;
+        require(reference.load(path,arma::arma_binary),"missing atomic BSE reference "+path);
+        const double error=rel(hamiltonian,reference);
+        std::cout << "atomic BSE vs validated reference " << path << ": " << error << std::endl;
+        require(error<1e-10,"atomic BSE moved away from the validated reference "+path);
     }
-    smallBSE(model,"q2d_atomic",0,0);
-    const arma::rowvec Q={0.1,0.02,0};
-    const auto finiteQ=smallBSE(model,"q2d_atomic",0,0.5,Q);
-    require(rel(smallBSE(model,"q2d_chebyshev",96,0.5,Q),finiteQ)<5e-4,"finite-Q BSE mismatch");
-    const auto localFields=smallBSE(model,"q2d_atomic",0,0.5,Q,3.0);
-    const double lfError=rel(smallBSE(model,"q2d_chebyshev",96,0.5,Q,3.0),localFields);
-    std::cout << "Seven-G finite-Q BSE relative error: " << lfError << std::endl;
-    require(lfError<1e-3,"multi-G BSE/folded-q contraction mismatch");
     auto e=excitonConfig(); auto s=screeningConfig("q2d_atomic");
     xatu::ExcitonTB x(model,*e,*s); x.brillouinZoneMesh(3); x.initializeHamiltonian();
     x.computeAtomicScreening(arma::mat{{0.2,0,0},{0,0,0}});
@@ -285,7 +207,7 @@ static void small() {
     try { x.computeAtomicScreening(arma::mat{{0.2,0,0}}); }
     catch(const std::invalid_argument&) { rejected=true; }
     require(rejected,"unsupported gauge must fail explicitly");
-    std::cout << "PASS small BSE, Gamma regularization, finite-Q, order independence, continuum sampling\n";
+    std::cout << "PASS small BSE, Gamma regularization, finite-Q, validated references, continuum sampling\n";
 }
 static void zdecompositionCase(const xatu::SystemConfiguration& model,double cutoff,arma::rowvec Q,
                                double percentage,arma::uword expectedSites) {
@@ -480,21 +402,19 @@ static void bench(const std::string& directory) {
         std::cout << "  wrote " << name << " (" << m.n_rows << "x" << m.n_cols << ")" << std::endl;
     };
 
-    save("atomic_pct05",          smallBSE(model,"q2d_atomic",0,0.5));
-    save("atomic_pct00",          smallBSE(model,"q2d_atomic",0,0.0));
-    save("atomic_pct05_Q_G7",     smallBSE(model,"q2d_atomic",0,0.5,{0.1,0.02,0},3.0));
-    save("chebyshev16_pct05",     smallBSE(model,"q2d_chebyshev",16,0.5));
-    save("chebyshev16_pct05_Q_G7",smallBSE(model,"q2d_chebyshev",16,0.5,{0.1,0.02,0},3.0));
-    save("shared2d_pct05",        smallBSE(model,"2d",0,0.5));
+    save("atomic_pct05",          smallBSE(model,"q2d_atomic",0.5));
+    save("atomic_pct00",          smallBSE(model,"q2d_atomic",0.0));
+    save("atomic_pct05_Q_G7",     smallBSE(model,"q2d_atomic",0.5,{0.1,0.02,0},3.0));
+    save("shared2d_pct05",        smallBSE(model,"2d",0.5));
     // Not a BSE: the projected inverse response, which is the q2d_averaged output.
-    save("averaged_inverse",      averagedToy(model,0));
+    save("averaged_inverse",      averagedToy(model));
     std::cout << "bench written to " << directory << std::endl;
 }
 
 int main(int argc,char** argv) {
     try {
         const std::string task=argc>1?argv[1]:"unit";
-        if(task=="unit") { algebra(); chebyshevGrid(); small(); chebyshevLifecycle(); zdecomposition(); }
+        if(task=="unit") { algebra(); small(); zdecomposition(); }
         else if(task=="bench" && argc==3) { bench(argv[2]); }
         else if(task=="mos2" && argc==5) {
             xatu::Wannier90Configuration model(argv[2],std::stoi(argv[3]));

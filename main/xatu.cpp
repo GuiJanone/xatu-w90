@@ -263,25 +263,6 @@ int main(int argc, char* argv[]){
                 return 0;
             }
         }
-        else if (screeningMode == "q2d_chebyshev") {
-            if (screeningFunction == "dielectric") {
-                bulkExciton.compute_chebyshev_DielectricOperator(q_points);
-                bulkExciton.writeChebyshevDielectricOperator(output + "_q2d_cheb_epsilon.dat");
-            }
-            else if (screeningFunction == "inversedielectric") {
-                bulkExciton.compute_chebyshev_DielectricOperator(q_points);
-                bulkExciton.invertDielectricMatrix();
-                bulkExciton.writeChebyshevInverseDielectricOperator(output + "_q2d_cheb_invepsilon.dat");
-            }
-            else if (screeningFunction != "exciton") {
-                throw std::invalid_argument("screening.mode = q2d_chebyshev supports function = dielectric, inversedielectric or exciton.");
-            }
-
-            if (screeningFunction != "exciton") {
-                bulkExciton.printLoadedScreeningSummary();
-                return 0;
-            }
-        }
         else {
             throw std::invalid_argument("screening.mode not recognized.");
         }
@@ -292,7 +273,7 @@ int main(int argc, char* argv[]){
                 bulkExciton.writeBZtofile();
             }
 
-            if (screeningMode != "q2d_chebyshev" && screeningMode != "q2d_atomic") {
+            if (screeningMode != "q2d_atomic") {
                 std::cout << "Proceeding with computation of the permittivity matrix..." << std::endl;
                 if (screeningMode == "q2d_averaged") {
                     bulkExciton.computeAveragedDielectricMatrix(bulkExciton.system->kpoints);

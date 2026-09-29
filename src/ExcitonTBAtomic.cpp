@@ -29,16 +29,16 @@ void ExcitonTB::ensureAtomicPlanes() {
 std::array<double, 2> ExcitonTB::atomicAveragingInterval(const std::string& context) const {
     if (atomicPlaneZ_.is_empty())
         throw std::runtime_error(context + ": atomic planes are not available yet.");
-    const double lo = cheb_zmin_set_ ? cheb_zmin_ : atomicPlaneZ_.min();
-    const double hi = cheb_zmax_set_ ? cheb_zmax_ : atomicPlaneZ_.max();
+    const double lo = zaverage_zmin_set_ ? zaverage_zmin_ : atomicPlaneZ_.min();
+    const double hi = zaverage_zmax_set_ ? zaverage_zmax_ : atomicPlaneZ_.max();
     if (!(hi > lo) || !std::isfinite(lo + hi))
         throw std::invalid_argument(context + ": the atomic planes span no thickness, so there is "
                                     "nothing to average over. Set zaverage.zmin and zaverage.zmax explicitly.");
     if (atomicPlaneZ_.min() < lo || atomicPlaneZ_.max() > hi)
         throw std::invalid_argument(context + ": averaging interval must contain all atomic planes.");
     std::cout << context << ": uniform-z average over [" << lo << ", " << hi << "]"
-              << " (zmin from " << (cheb_zmin_set_ ? "zaverage.zmin" : "atomic planes")
-              << ", zmax from " << (cheb_zmax_set_ ? "zaverage.zmax" : "atomic planes") << ")" << std::endl;
+              << " (zmin from " << (zaverage_zmin_set_ ? "zaverage.zmin" : "atomic planes")
+              << ", zmax from " << (zaverage_zmax_set_ ? "zaverage.zmax" : "atomic planes") << ")" << std::endl;
     return {lo, hi};
 }
 
@@ -82,7 +82,7 @@ void ExcitonTB::computeAtomicScreening(const arma::mat& qPoints) {
     if (qPoints.n_cols!=3 || qPoints.n_rows==0 || !qPoints.is_finite())
         throw std::invalid_argument("Atomic screening needs an Nq x 3 q table.");
     setq_points_list(qPoints);
-    ensureChebyshevScreeningKStates();
+    ensureAuxiliaryKStates();
     std::vector<AtomicScreeningResult> results;
     results.reserve(qPoints.n_rows);
     for (arma::uword i=0; i<qPoints.n_rows; ++i) {
@@ -147,8 +147,7 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
     Invepsilonmatrix_=std::move(inverse);
     epsilonmatrix_=std::move(effective);
     averagedWmatrix_=std::move(interaction);
-    std::cout << "q2d_averaged: atomic inverse first, then the uniform-z average above;"
-              << " no Chebyshev interpolation.\n"
+    std::cout << "q2d_averaged: atomic inverse first, then the uniform-z average above.\n"
               << "epsilon_M = 1 / projected_inverse(0,0); epsilon output is inverse(projected_inverse).\n"
               << "BSE uses Wbar = Vbar + J R J^dagger, both coordinates averaged on the same interval."
               << std::endl;

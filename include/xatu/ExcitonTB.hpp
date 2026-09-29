@@ -10,7 +10,6 @@
 #include "xatu/ResultTB.hpp"
 #include <array>
 #include "xatu/AtomicScreening.hpp"
-#include "xatu/ChebyshevGrid.hpp"
 #ifndef constants
 #define PI 3.141592653589793
 #define ec 1.6021766E-19
@@ -71,10 +70,9 @@ struct AtomicZDecomposition {
 /**
  * Screening results that depend on electronic-structure inputs, cleared as one unit.
  * @details Holds only what goes stale when the bands, gauge, gauge-dependent k states or
- * the q=0 percentage change. Deliberately excludes chebGrid_, atomicPlaneZ_ and
- * atomPlaneIndex_: those follow from the motif and the cheb.* interval parameters, not
- * from any of those inputs, so clearing them here would be wrong. Folding chebGrid_ in
- * would also break buildChebGrid, which assigns the grid and then invalidates.
+ * the q=0 percentage change. Deliberately excludes atomicPlaneZ_ and atomPlaneIndex_:
+ * those follow from the motif, not from any of those inputs, so clearing them here
+ * would be wrong.
  * W00_at_0_ and V00_at_0_ stay outside too: they are recomputed inside the same
  * if (!ready) block that rebuilds the W stack, so correct ready flags keep them in step.
  */
@@ -82,9 +80,8 @@ struct ScreeningCache {
     std::vector<AtomicScreeningResult> atomicResults;
     // atomicV is the bare kernel at the same q points, kept alongside atomicW so the
     // z-plane diagnostic can contract with it without a second screening solve.
-    std::vector<arma::cx_mat> atomicW, atomicV, chebW;
+    std::vector<arma::cx_mat> atomicW, atomicV;
     bool atomicReady = false;
-    bool chebReady   = false;
 };
 
 class ExcitonTB : public Exciton<SystemTB> {
@@ -120,13 +117,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         int Nqpoints = 1;   // Number of q points to compute the dielectric function at        
         double d_ = 0.0; // Effective thickness of the 2D system
         std::string screeningMode_ = "2d";
-        int cheb_order_ = 0;
-        double cheb_zmin_ = 0.0;
-        double cheb_zmax_ = 0.0;
-        double cheb_margin_ = 1.0;
-        bool cheb_zmin_set_ = false;
-        bool cheb_zmax_set_ = false;
-        ChebGrid chebGrid_;
+        double zaverage_zmin_ = 0.0;
+        double zaverage_zmax_ = 0.0;
+        bool zaverage_zmin_set_ = false;
+        bool zaverage_zmax_set_ = false;
         arma::vec atomicPlaneZ_;
         arma::uvec atomPlaneIndex_;
         ScreeningCache screeningCache_;
@@ -342,21 +336,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         // decomposition of the returned screened scalar, and the bare-kernel counterparts of
         // both. All are null on the production path, which is then bit-for-bit unchanged.
         std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr, arma::cx_mat* bareResolved = nullptr, std::complex<double>* bareTerm = nullptr);
-        ChebGrid buildChebGrid();
-        arma::cx_vec blochChebyshevDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const ChebGrid&, bool applyGaugeConversion = true) const;
-        arma::cx_mat compute_chebyshev_DielectricCorrection(const arma::rowvec&, const arma::mat&, const ChebGrid&);
-        // Mixed z-resolved collocation operator, not the averaged symmetric Q2D dielectric matrix.
-        arma::cx_mat compute_chebyshev_DielectricMatrix(const arma::rowvec&, const arma::mat&, const ChebGrid&);
-        arma::cx_mat compute_chebyshev_ScreenedInteraction(const arma::rowvec&, const arma::mat&, const ChebGrid&);
-        const ChebGrid& ensureChebGrid();
-        void ensureChebyshevScreeningKStates();
-        void buildChebyshevWStack();
+        void ensureAuxiliaryKStates();
         void invalidateScreeningCaches();
-        std::complex<double> chebyshevRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int);
-        void compute_chebyshev_ScreenedPotential_regularization();
         arma::mat readQPointsFile(std::string) const;
-        void writeChebyshevOperatorHeader(std::ofstream&, const std::string&, const std::string&, const std::string&, uint, int, uint, const arma::mat&, const ChebGrid&) const;
-        void writeChebyshevQBlock(std::ofstream&, uint, const arma::rowvec&, const arma::cx_mat&) const;
 
         public:
         // Static dielectric function, BSE initialization and energies
@@ -384,17 +366,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         void compute_2D_DielectricMatrix();
         void compute_2D_DielectricMatrix(std::string);
         void compute_2D_DielectricMatrix(const arma::mat&);
-        void compute_chebyshev_DielectricOperator(std::string);
-        void compute_chebyshev_DielectricOperator(const arma::mat&);
         // q2d_averaged: atomic inverse first, then analytic uniform-z projection.
         // epsilonmatrix = inverse(projected inverse); Invepsilonmatrix = projected inverse.
         void computeAveragedDielectricMatrix(std::string);
         void computeAveragedDielectricMatrix(const arma::mat&);
-        // Compatibility aliases; these no longer construct a Chebyshev grid.
-        void compute_chebyshev_AveragedDielectricMatrix(std::string);
-        void compute_chebyshev_AveragedDielectricMatrix(const arma::mat&);
-        void compute_chebyshev_DielectricMatrix(std::string);
-        void compute_chebyshev_DielectricMatrix(const arma::mat&);
         void augment_2D_DielectricMatrix(double);
         void compute_ScreenedPotential_regularization(bool);
         void compute_2D_PolarizabilityMatrix(std::string);
@@ -427,10 +402,6 @@ class ExcitonTB : public Exciton<SystemTB> {
         void writeInverseDielectricMatrix(std::string); // if the user did not compute the inverse dielectric matrix, then the method tries to do it
         // Write dielectric matrix in a file
         void writeDielectricMatrix(std::string) const;
-        void writeChebyshevDielectricOperator(std::string) const;
-        void writeChebyshevInverseDielectricOperator(std::string);
-        void writeChebyshevScreenedInteraction(std::string) const;
-        void writeChebyshevBareInteraction(std::string) const;
         void printScreeningSummary();
         void printLoadedScreeningSummary() const;
 

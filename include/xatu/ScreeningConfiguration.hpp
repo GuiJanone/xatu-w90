@@ -46,19 +46,12 @@ class ScreeningConfiguration : public ConfigurationBase{
         double d = 0.0;
         // Is system isotropic
         bool isotropic = false;
-        // Screening model: strict 2D, averaged Q2D, or Chebyshev Q2D
+        // Screening model: 2d, q2d_legacy, q2d_atomic or q2d_averaged
         std::string screeningMode = "2d";
-        // Chebyshev collocation order for q2d_chebyshev
-        int cheb_order = 0;
-        // Optional z interval bounds: the Chebyshev interval for q2d_chebyshev, the
-        // uniform-z averaging interval for q2d_atomic and q2d_averaged. Keys are
-        // 'zaverage.zmin'/'zaverage.zmax', or their legacy 'cheb.' spellings.
-        double cheb_zmin = std::numeric_limits<double>::quiet_NaN();
-        double cheb_zmax = std::numeric_limits<double>::quiet_NaN();
-        // Margin padding inferred Chebyshev interval bounds. q2d_atomic and q2d_averaged
-        // ignore it: they average over the atomic extent unless both bounds are given.
-        double cheb_margin = 1.0;
-        bool cheb_margin_set = false;
+        // Optional bounds of the uniform-z averaging interval of q2d_atomic and q2d_averaged
+        // ('zaverage.zmin', 'zaverage.zmax'). Unset bounds are the extreme atomic planes.
+        double zaverage_zmin = std::numeric_limits<double>::quiet_NaN();
+        double zaverage_zmax = std::numeric_limits<double>::quiet_NaN();
         // Optional q2d_atomic diagnostic: number of lowest exciton states whose BSE direct
         // term is decomposed into z-plane pairs. Explicit 1-based exciton indices;
         // empty means the diagnostic is disabled and nothing extra is computed.

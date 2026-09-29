@@ -4,8 +4,7 @@
 point-orbital density model and electronic transition sums, but integrates its
 atomic delta functions analytically before inversion. `q2d_averaged` now projects this inverse response after the atomic solve;
 other screening modes are retained. This is an implementation of the atomic-space reformulation in
-the PhD notes, not a finite-order rearrangement of the Chebyshev collocation
-matrix.
+the PhD notes.
 
 ## Equations and implementation
 
@@ -15,9 +14,9 @@ and matrix-output semantics, see [Q2D_AVERAGED.md](Q2D_AVERAGED.md).
 Indices are ordered as `G*Nplanes + plane`. Only exactly equal atomic heights
 are grouped. The full complex, phase-bearing orbital transition amplitudes are
 summed within a plane **before** forming the outer products in the RPA sum.
-The resulting matrix `P` is the point-density susceptibility, with the same
-band denominators, auxiliary k mesh, spin factor, and in-plane phases as the
-existing Chebyshev implementation.
+The resulting matrix `P` is the point-density susceptibility, built from the
+band denominators, auxiliary k mesh, spin factor, and in-plane phases of the
+electronic structure.
 
 For each non-singular in-plane transfer, define
 
@@ -38,11 +37,12 @@ q/BZ mapping and reciprocal-vector shifts. It samples the physical screened
 interaction at the atomic planes. It does not reconstruct or sample a
 distribution-valued inverse-dielectric kernel.
 
-No Chebyshev polynomial enters this backend's screening solve or BSE contraction.
 Arbitrary output coordinates can be supplied to `sampleAtomicScreenedInteraction`;
-even these values are evaluated analytically. Chebyshev interpolation can still
-be used externally to represent smooth output, but is not required. The old
-`q2d_chebyshev` mode remains the finite-order comparison.
+these values are evaluated analytically too. The former finite-order comparison,
+the `q2d_chebyshev` collocation backend, was removed after validating this one; it
+is kept at the `chebyshev-final` tag, and `test/check_atomic_screening.py` repeats
+the plane solve independently and shows it is the zero-width limit of a smeared
+continuous-z solve.
 
 Source locations:
 
@@ -65,14 +65,13 @@ W00_at_0 = 2 Re[double thickness average of W00(q0,z,z')]
 q0 = percentage * nearest nonzero BSE mesh vector
 ```
 
-The double average is now analytic, rather than a Chebyshev quadrature.
-`percentage=0` disables that scalar correction. This preserves the prescription;
+The double average is analytic. `percentage=0` disables that scalar correction. This preserves the prescription;
 it does not establish its physical convergence. The interval is the extent of the
 atomic planes themselves; `zaverage.zmin` and `zaverage.zmax` override either bound
 and are used **only for this averaging interval**. No margin pads it, and
 `zaverage.margin` is rejected in this mode: a structure whose atoms all share one
-height spans nothing to average, so it requires both bounds explicitly. `cheb.order`
-is unused and can be omitted. Nonzero-q W is independent of that interval.
+height spans nothing to average, so it requires both bounds explicitly. Nonzero-q W
+is independent of that interval.
 
 The distinct `*_q2d_atomic.dat` format exports the plane heights, G vectors, q
 points, and `P`, `B`, `R`, `W`, `epsilon_at=I-BP`, and
@@ -266,9 +265,9 @@ The tests compare two independent Dyson formulations; test complex local fields,
 vacuum, translation/permutation covariance, singular-block omission, analytic
 averaging against numerical integration, small-q stability, and singular-solve
 rejection. A buckled two-plane hBN toy model tests BSE contraction at zero and
-finite total momentum, one and seven G vectors, Gamma regularization, and
-Chebyshev-order independence. High-order Chebyshev BSE comparisons approach the
-atomic result without requiring monotonic convergence.
+finite total momentum, one and seven G vectors, and Gamma regularization. Its
+Hamiltonians are compared with stored references from the build that agreed with
+the Chebyshev backend (Gamma to 1.4e-4, seven-G finite Q to 6.2e-5).
 
 The MoS2 driver computes only three screening transfers, never a production BSE:
 

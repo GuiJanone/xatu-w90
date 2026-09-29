@@ -1,10 +1,10 @@
 # Xatu
 
-> **Local Chebyshev development repository (`xatu-cheby`).** This checkout
-> preserves Pedro's Xatu history and adds experimental full quasi-2D screening.
-> See [DEVELOPMENT.md](DEVELOPMENT.md) for the reference baseline, local workflow,
-> backup, and outstanding validation work. The upstream README follows below;
-> its badges and results do not establish validation of this Chebyshev branch.
+> **Quasi-2D atomic screening branch (`q2d_atomic`).** This checkout preserves
+> Pedro's Xatu history and adds the `q2d_atomic` and `q2d_averaged` screening
+> modes; see [ATOMIC_Q2D.md](ATOMIC_Q2D.md) and [Q2D_AVERAGED.md](Q2D_AVERAGED.md).
+> The upstream README follows below; its badges and results do not establish
+> validation of this branch.
 
 <div align=center>
 
