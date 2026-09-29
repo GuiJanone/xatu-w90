@@ -96,15 +96,6 @@ void ExcitonTB::computeAtomicScreening(const arma::mat& qPoints) {
     eigveckqStack_.reset(); eigvalkqStack_.reset();
 }
 
-arma::cx_mat ExcitonTB::sampleAtomicScreenedInteraction(arma::uword iq, const arma::vec& z, const arma::vec& zp) const {
-    if (iq>=screeningCache_.atomicResults.size() || z.is_empty() || zp.is_empty())
-        throw std::invalid_argument("Atomic W sampling: missing result or empty coordinates.");
-    const arma::rowvec q=qpoints_list_.row(iq);
-    const arma::cx_mat A=bareCoulombKernel(q,z,atomicPlaneZ_);
-    const arma::cx_mat right=bareCoulombKernel(q,atomicPlaneZ_,zp);
-    return bareCoulombKernel(q,z,zp)+A*screeningCache_.atomicResults[iq].R*right;
-}
-
 void ExcitonTB::computeAveragedDielectricMatrix(std::string filename) {
     computeAveragedDielectricMatrix(readQPointsFile(filename));
 }
@@ -158,12 +149,13 @@ void ExcitonTB::buildAtomicWStack() {
     if (screeningCache_.atomicReady) return;
     const arma::mat qs=system_->kpoints;
     setq_points_list(qs);
-    std::vector<arma::cx_mat> stack(qs.n_rows), bare(qs.n_rows);
+    // The bare kernel B comes free with the solve. Only the optional z-plane diagnostic reads
+    // it, so it is kept only when that diagnostic was requested.
+    const bool keepBare=atomicZDecompositionRequested();
+    std::vector<arma::cx_mat> stack(qs.n_rows), bare(keepBare ? qs.n_rows : 0);
     for (arma::uword iq=0; iq<qs.n_rows; ++iq) {
         AtomicScreeningResult r=computeAtomicAtQ(qs.row(iq));
-        // B comes free with the solve; keeping it costs one extra matrix per q and lets the
-        // optional diagnostic contract the bare kernel without a second screening calculation.
-        bare[iq]=std::move(r.B);
+        if (keepBare) bare[iq]=std::move(r.B);
         stack[iq]=std::move(r.W);
         std::cout << "q2d_atomic BSE screening " << iq+1 << "/" << qs.n_rows << std::endl;
     }
@@ -392,77 +384,21 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
         }
     }
 
-    std::complex<double> term = arma::cdot(rho_c, W * rho_v);
-    if (arma::norm(k_eff) < 1E-7) {
-        std::complex<double> rho_c_head = 0.0;
-        std::complex<double> rho_v_head = 0.0;
-        for (int iz = 0; iz < Nz; ++iz) {
-            rho_c_head += rho_c(iz);
-            rho_v_head += rho_v(iz);
+    // rho_c^dagger M rho_v plus the scalar q=0 head, which enters only through the G=0 block.
+    const bool atGamma = arma::norm(k_eff) < 1E-7;
+    auto contract = [&](const arma::cx_mat& M, double head) {
+        std::complex<double> value = arma::cdot(rho_c, M * rho_v);
+        if (atGamma) {
+            std::complex<double> rc = 0.0, rv = 0.0;
+            for (int iz = 0; iz < Nz; ++iz) { rc += rho_c(iz); rv += rho_v(iz); }
+            value += std::conj(rc) * head * rv;
         }
-        term += std::conj(rho_c_head) * this->W00_at_0_ * rho_v_head;
-    }
-
-    if (!std::isfinite(std::real(term)) || !std::isfinite(std::imag(term))) {
-        throw std::runtime_error("q2d_atomic BSE: non-finite screened interaction term.");
-    }
-
-    // Optional bare-kernel diagnostic. Identical rho_c, rho_v, G ordering, plane ordering,
-    // Hermitization and 1/totalCells normalization; V replaces W and V00 replaces W00. Written
-    // as a separate block rather than folded into the W path so the production scalar above
-    // stays bit-for-bit what it was.
-    if (bareTerm != nullptr || bareResolved != nullptr) {
-        if (screeningCache_.atomicV.size() != screeningCache_.atomicW.size())
-            throw std::runtime_error("q2d_atomic BSE: bare kernel stack is missing or stale.");
-        const arma::cx_mat& V = screeningCache_.atomicV[k_eff_index];
-        if (V.n_rows != static_cast<arma::uword>(Ntot) || V.n_cols != static_cast<arma::uword>(Ntot))
-            throw std::runtime_error("q2d_atomic BSE: V dimension does not match nGs_screening*Nz.");
-
-        if (bareTerm != nullptr) {
-            std::complex<double> tv = arma::cdot(rho_c, V * rho_v);
-            if (arma::norm(k_eff) < 1E-7) {
-                std::complex<double> rc = 0.0, rv = 0.0;
-                for (int iz = 0; iz < Nz; ++iz) { rc += rho_c(iz); rv += rho_v(iz); }
-                tv += std::conj(rc) * this->V00_at_0_ * rv;
-            }
-            if (!std::isfinite(std::real(tv)) || !std::isfinite(std::imag(tv)))
-                throw std::runtime_error("q2d_atomic BSE: non-finite bare interaction term.");
-            *bareTerm = tv / static_cast<std::complex<double>>(totalCells);
-        }
-
-        if (bareResolved != nullptr) {
-            bareResolved->zeros(Nz, Nz);
-            for (int a = 0; a < Nz; ++a) {
-                for (int ig = 0; ig < nGs_screening; ++ig) {
-                    const std::complex<double> ca = std::conj(rho_c(ig * Nz + a));
-                    if (ca == 0.0) continue;
-                    for (int b = 0; b < Nz; ++b) {
-                        std::complex<double> acc = 0.0;
-                        for (int jg = 0; jg < nGs_screening; ++jg) {
-                            acc += V(ig * Nz + a, jg * Nz + b) * rho_v(jg * Nz + b);
-                        }
-                        (*bareResolved)(a, b) += ca * acc;
-                    }
-                }
-            }
-            if (arma::norm(k_eff) < 1E-7) {
-                for (int a = 0; a < Nz; ++a) {
-                    for (int b = 0; b < Nz; ++b) {
-                        (*bareResolved)(a, b) += std::conj(rho_c(a)) * this->V00_at_0_ * rho_v(b);
-                    }
-                }
-            }
-            *bareResolved /= static_cast<std::complex<double>>(totalCells);
-            if (!bareResolved->is_finite())
-                throw std::runtime_error("q2d_atomic BSE: non-finite bare z-plane-resolved term.");
-        }
-    }
-
-    // Optional diagnostic. Same rho_c, rho_v, W, G ordering, site ordering and q=0 head as
-    // above; only the summation is regrouped so that each ordered z-plane pair keeps its own
-    // entry while the full G,G' local-field sum stays inside it.
-    if (siteResolved != nullptr) {
-        siteResolved->zeros(Nz, Nz);
+        return value;
+    };
+    // The same sum regrouped so that each ordered z-plane pair (a,b) keeps its own entry while
+    // the full G,G' local-field sum stays inside it. The head decomposes pair by pair.
+    auto resolve = [&](const arma::cx_mat& M, double head, arma::cx_mat& out) {
+        out.zeros(Nz, Nz);
         for (int a = 0; a < Nz; ++a) {
             for (int ig = 0; ig < nGs_screening; ++ig) {
                 const std::complex<double> ca = std::conj(rho_c(ig * Nz + a));
@@ -470,23 +406,51 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
                 for (int b = 0; b < Nz; ++b) {
                     std::complex<double> acc = 0.0;
                     for (int jg = 0; jg < nGs_screening; ++jg) {
-                        acc += W(ig * Nz + a, jg * Nz + b) * rho_v(jg * Nz + b);
+                        acc += M(ig * Nz + a, jg * Nz + b) * rho_v(jg * Nz + b);
                     }
-                    (*siteResolved)(a, b) += ca * acc;
+                    out(a, b) += ca * acc;
                 }
             }
         }
-        // The scalar q=0 head enters only through the G=0 block, so it decomposes site by site.
-        if (arma::norm(k_eff) < 1E-7) {
+        if (atGamma) {
             for (int a = 0; a < Nz; ++a) {
                 for (int b = 0; b < Nz; ++b) {
-                    (*siteResolved)(a, b) += std::conj(rho_c(a)) * this->W00_at_0_ * rho_v(b);
+                    out(a, b) += std::conj(rho_c(a)) * head * rho_v(b);
                 }
             }
         }
-        *siteResolved /= static_cast<std::complex<double>>(totalCells);
-        if (!siteResolved->is_finite()) {
+        out /= static_cast<std::complex<double>>(totalCells);
+    };
+
+    const std::complex<double> term = contract(W, this->W00_at_0_);
+    if (!std::isfinite(std::real(term)) || !std::isfinite(std::imag(term))) {
+        throw std::runtime_error("q2d_atomic BSE: non-finite screened interaction term.");
+    }
+
+    // Optional diagnostics: the same contraction resolved by plane pair, and with the bare
+    // kernel V and head V00 in place of W and W00. None of them changes the returned term.
+    if (siteResolved != nullptr) {
+        resolve(W, this->W00_at_0_, *siteResolved);
+        if (!siteResolved->is_finite())
             throw std::runtime_error("q2d_atomic BSE: non-finite z-plane-resolved interaction term.");
+    }
+    if (bareTerm != nullptr || bareResolved != nullptr) {
+        if (screeningCache_.atomicV.size() != screeningCache_.atomicW.size())
+            throw std::runtime_error("q2d_atomic BSE: bare kernel stack is missing; request the "
+                                     "z-plane decomposition before building the screened interaction.");
+        const arma::cx_mat& V = screeningCache_.atomicV[k_eff_index];
+        if (V.n_rows != static_cast<arma::uword>(Ntot) || V.n_cols != static_cast<arma::uword>(Ntot))
+            throw std::runtime_error("q2d_atomic BSE: V dimension does not match nGs_screening*Nz.");
+        if (bareTerm != nullptr) {
+            const std::complex<double> bare = contract(V, this->V00_at_0_);
+            if (!std::isfinite(std::real(bare)) || !std::isfinite(std::imag(bare)))
+                throw std::runtime_error("q2d_atomic BSE: non-finite bare interaction term.");
+            *bareTerm = bare / static_cast<std::complex<double>>(totalCells);
+        }
+        if (bareResolved != nullptr) {
+            resolve(V, this->V00_at_0_, *bareResolved);
+            if (!bareResolved->is_finite())
+                throw std::runtime_error("q2d_atomic BSE: non-finite bare z-plane-resolved term.");
         }
     }
 
@@ -561,11 +525,15 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
     const arma::uword Nz = atomicPlaneZ_.n_elem;
     const arma::uword nStates = states.n_elem;
     const int maxThreads = omp_get_max_threads();
-    std::vector<arma::cx_cube> siteLocal(maxThreads, arma::cx_cube(Nz, Nz, nStates, arma::fill::zeros));
-    std::vector<arma::cx_vec> scalarLocal(maxThreads, arma::cx_vec(nStates, arma::fill::zeros));
-    // Bare-kernel counterparts, accumulated through the identical weights and Hermitization.
-    std::vector<arma::cx_cube> bareSiteLocal(maxThreads, arma::cx_cube(Nz, Nz, nStates, arma::fill::zeros));
-    std::vector<arma::cx_vec> bareScalarLocal(maxThreads, arma::cx_vec(nStates, arma::fill::zeros));
+    // Per-thread partial sums, merged after the loop. The bare-kernel members are accumulated
+    // through the identical weights and Hermitization as the screened ones.
+    struct Partial {
+        arma::cx_cube site, bareSite;
+        arma::cx_vec scalar, bareScalar;
+    };
+    const arma::cx_cube zeroSite(Nz, Nz, nStates, arma::fill::zeros);
+    const arma::cx_vec zeroScalar(nStates, arma::fill::zeros);
+    std::vector<Partial> partials(maxThreads, Partial{zeroSite, zeroSite, zeroScalar, zeroScalar});
 
     // Same triangular enumeration of BSE basis pairs as BShamiltonian.
     const uint64_t loopLength = basisDimBSE * (basisDimBSE + 1) / 2;
@@ -613,10 +581,7 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
                                                                this->nReciprocalVectors, &Dab,
                                                                &Vab, &Dv);
 
-        arma::cx_cube& site = siteLocal[omp_get_thread_num()];
-        arma::cx_vec& scalar = scalarLocal[omp_get_thread_num()];
-        arma::cx_cube& bareSite = bareSiteLocal[omp_get_thread_num()];
-        arma::cx_vec& bareScalar = bareScalarLocal[omp_get_thread_num()];
+        Partial& partial = partials[omp_get_thread_num()];
         for (arma::uword s = 0; s < nStates; ++s) {
             const std::complex<double> ai = eigvec(i, states(s));
             const std::complex<double> aj = eigvec(j, states(s));
@@ -624,19 +589,19 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
                 // The diagonal of HBS carries -Re(D) after the Hermitizing HBS + HBS.t(). The
                 // real part here is the value of that Hermitized element, not a truncation.
                 const double weight = -std::norm(ai);
-                site.slice(s) += weight * arma::conv_to<arma::cx_mat>::from(arma::real(Dab));
-                scalar(s) += weight * std::real(D);
-                bareSite.slice(s) += weight * arma::conv_to<arma::cx_mat>::from(arma::real(Vab));
-                bareScalar(s) += weight * std::real(Dv);
+                partial.site.slice(s) += weight * arma::conv_to<arma::cx_mat>::from(arma::real(Dab));
+                partial.scalar(s) += weight * std::real(D);
+                partial.bareSite.slice(s) += weight * arma::conv_to<arma::cx_mat>::from(arma::real(Vab));
+                partial.bareScalar(s) += weight * std::real(Dv);
             }
             else {
                 // The pair (i,j) and (j,i) together give -2 Re(conj(A_i) D A_j); again the real
                 // part is the summed pair of conjugate elements, not a discarded component.
                 const std::complex<double> weight = std::conj(ai) * aj;
-                site.slice(s) -= 2.0 * arma::conv_to<arma::cx_mat>::from(arma::real(weight * Dab));
-                scalar(s) -= 2.0 * std::real(weight * D);
-                bareSite.slice(s) -= 2.0 * arma::conv_to<arma::cx_mat>::from(arma::real(weight * Vab));
-                bareScalar(s) -= 2.0 * std::real(weight * Dv);
+                partial.site.slice(s) -= 2.0 * arma::conv_to<arma::cx_mat>::from(arma::real(weight * Dab));
+                partial.scalar(s) -= 2.0 * std::real(weight * D);
+                partial.bareSite.slice(s) -= 2.0 * arma::conv_to<arma::cx_mat>::from(arma::real(weight * Vab));
+                partial.bareScalar(s) -= 2.0 * std::real(weight * Dv);
             }
         }
     }
@@ -654,13 +619,13 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
     out.residual.set_size(nStates);
     out.relativeResidual.set_size(nStates);
 
-    for (int t = 0; t < maxThreads; ++t) {
+    for (const Partial& partial : partials) {
         for (arma::uword s = 0; s < nStates; ++s) {
-            out.Eab[s] += siteLocal[t].slice(s);
-            out.Eab_V[s] += bareSiteLocal[t].slice(s);
+            out.Eab[s] += partial.site.slice(s);
+            out.Eab_V[s] += partial.bareSite.slice(s);
         }
-        out.Edirect += scalarLocal[t];
-        out.Edirect_V += bareScalarLocal[t];
+        out.Edirect += partial.scalar;
+        out.Edirect_V += partial.bareScalar;
     }
 
     // Kinetic (H0) expectation value, from the same stacks, scissor and basis rows BShamiltonian used.

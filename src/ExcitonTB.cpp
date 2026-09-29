@@ -262,27 +262,8 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
     this->conductionbands_ = arma::ivec(conduction);
 
     std::cout << "Creating the coarser BZ mesh... " << std::flush;
-
-    int ndim = 2;
-    arma::mat kpoints(pow(ncell_aux, ndim), 3);
-    arma::mat combinations = system->generateCombinations(ncell_aux, ndim);
-    if (ncell_aux % 2 == 1)
-    {
-        combinations += 1. / 2;
-    }
-
-    for (uint i = 0; i < nk_aux; i++)
-    {
-        arma::rowvec kpoint = arma::zeros<arma::rowvec>(3);
-        for (int j = 0; j < ndim; j++)
-        {
-            kpoint += (2 * combinations.row(i)(j) - ncell_aux) / (2 * ncell_aux) * system->reciprocalLattice_.row(j);
-        }
-        kpoints.row(i) = kpoint;
-    }
-
-    this->kpoints_aux_ = kpoints;
-    this->nk_aux_ = kpoints.n_rows;
+    buildAuxiliaryMesh();
+    this->nk_aux_ = this->kpoints_aux_.n_rows;
 
     std::cout << "Done. Number of k points in the coarser BZ mesh: " << nk_aux << "\n" << std::endl;
 
@@ -1158,6 +1139,33 @@ void ExcitonTB::invalidateScreeningCaches() {
     this->screeningCache_ = ScreeningCache{};
 }
 
+/**
+ * Auxiliary (coarser) BZ mesh of ncell_aux x ncell_aux points, used by the screening.
+ */
+void ExcitonTB::buildAuxiliaryMesh() {
+    const int ndim = 2;
+    arma::mat kpoints(pow(ncell_aux, ndim), 3);
+    arma::mat combinations = system->generateCombinations(ncell_aux, ndim);
+    if (ncell_aux % 2 == 1)
+    {
+        combinations += 1. / 2;
+    }
+
+    for (arma::uword i = 0; i < kpoints.n_rows; i++)
+    {
+        arma::rowvec kpoint = arma::zeros<arma::rowvec>(3);
+        for (int j = 0; j < ndim; j++)
+        {
+            kpoint += (2 * combinations.row(i)(j) - ncell_aux) / (2 * ncell_aux) * system->reciprocalLattice_.row(j);
+        }
+        kpoints.row(i) = kpoint;
+    }
+    this->kpoints_aux_ = kpoints;
+}
+
+/**
+ * Diagonalizes H0 on the auxiliary mesh only if those states are not already stored.
+ */
 void ExcitonTB::ensureAuxiliaryKStates() {
     const arma::uword basisdim = this->system_->basisdim;
     const arma::uword nk = this->nk_aux_;
@@ -1166,7 +1174,12 @@ void ExcitonTB::ensureAuxiliaryKStates() {
         this->eigvalkStack_.n_cols == nk) {
         return;
     }
+    diagonalizeAuxiliaryMesh();
+}
 
+void ExcitonTB::diagonalizeAuxiliaryMesh() {
+    const arma::uword basisdim = this->system_->basisdim;
+    const arma::uword nk = this->nk_aux_;
     this->eigveckStack_.set_size(basisdim, basisdim, nk);
     this->eigvalkStack_.set_size(basisdim, nk);
     for (arma::uword ik = 0; ik < nk; ++ik) {
@@ -1559,7 +1572,6 @@ void ExcitonTB::initializeResultsH0(){
     arma::mat cells = system_->truncateSupercell(ncell, radius);
 
     uint nk = system->nk;
-    uint nk_aux = this->nk_aux;
 
     int natoms = system->natoms;
     int basisdim = system->basisdim;
@@ -1629,37 +1641,11 @@ void ExcitonTB::initializeResultsH0(){
 
         if (this->kpoints_aux.is_empty()) {
             std::cout << "Creating the coarser BZ mesh. " << std::flush;
-
-            int ndim = 2;
-            arma::mat kpoints(pow(ncell_aux, ndim), 3);
-            arma::mat combinations = system->generateCombinations(ncell_aux, ndim);
-            if (ncell_aux % 2 == 1)
-            {
-                combinations += 1. / 2;
-            }
-
-            for (uint i = 0; i < nk_aux; i++)
-            {
-                arma::rowvec kpoint = arma::zeros<arma::rowvec>(3);
-                for (int j = 0; j < ndim; j++)
-                {
-                    kpoint += (2 * combinations.row(i)(j) - ncell_aux) / (2 * ncell_aux) * system->reciprocalLattice_.row(j);
-                }
-                kpoints.row(i) = kpoint;
-            }
-            this->kpoints_aux_ = kpoints;            
+            buildAuxiliaryMesh();
         }
        
         std::cout << "Diagonalizing H0(k) for all k points in the coarser BZ mesh... " << std::flush;
-        
-        for (uint i = 0; i < nk_aux; i++){
-            arma::rowvec k = this->kpoints_aux.row(i);
-            system->solveBands(k, auxEigVal, auxEigvec);
-
-            auxEigvec = fixGlobalPhase(auxEigvec);
-            eigvalkStack_.col(i) = auxEigVal;
-            eigveckStack_.slice(i) = auxEigvec;
-        };
+        diagonalizeAuxiliaryMesh();
         std::cout << "Done" << std::endl;
     }
 
@@ -1729,25 +1715,7 @@ std::complex<double> ExcitonTB::computesinglePolarizabilityMatrixElement(arma::r
     
     if (this->kpoints_aux.is_empty()) {
         std::cout << "Creating the coarser BZ mesh... " << std::flush;
-
-        int ndim = 2;
-        arma::mat kpoints(pow(ncell_aux, ndim), 3);
-        arma::mat combinations = system->generateCombinations(ncell_aux, ndim);
-        if (ncell_aux % 2 == 1)
-        {
-            combinations += 1. / 2;
-        }
-
-        for (uint i = 0; i < nk_aux; i++)
-        {
-            arma::rowvec kpoint = arma::zeros<arma::rowvec>(3);
-            for (int j = 0; j < ndim; j++)
-            {
-                kpoint += (2 * combinations.row(i)(j) - ncell_aux) / (2 * ncell_aux) * system->reciprocalLattice_.row(j);
-            }
-            kpoints.row(i) = kpoint;
-        }
-        this->kpoints_aux_ = kpoints;            
+        buildAuxiliaryMesh();
     }
     arma::mat k_points = this->kpoints_aux_;
 
@@ -3228,30 +3196,11 @@ std::complex<double> ExcitonTB::computesingleDielectricFunctionMatrixElement() {
         arma::rowvec g2 = this->trunreciprocalLattice_.row(this->Gs_(1)); // Sets G'
 
         uint nk = this->nk_aux;
-        uint nk_aux = this->nk_aux;
         int basisdim = system->basisdim;
 
         if (this->kpoints_aux.is_empty()) {
             std::cout << "Creating the coarser BZ mesh... " << std::flush;
-
-            uint ndim = 2;
-            arma::mat kpoints(pow(ncell_aux, ndim), 3);
-            arma::mat combinations = system->generateCombinations(ncell_aux, ndim);
-            if (ncell_aux % 2 == 1)
-            {
-                combinations += 1. / 2;
-            }
-
-            for (uint i = 0; i < nk_aux; i++)
-            {
-                arma::rowvec kpoint = arma::zeros<arma::rowvec>(3);
-                for (uint j = 0; j < ndim; j++)
-                {
-                    kpoint += (2 * combinations.row(i)(j) - ncell_aux) / (2 * ncell_aux) * system->reciprocalLattice_.row(j);
-                }
-                kpoints.row(i) = kpoint;
-            }
-            this->kpoints_aux_ = kpoints;
+            buildAuxiliaryMesh();
         }    
         arma::mat k_points = this->kpoints_aux_;
 

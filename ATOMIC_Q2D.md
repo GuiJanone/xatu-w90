@@ -37,8 +37,8 @@ q/BZ mapping and reciprocal-vector shifts. It samples the physical screened
 interaction at the atomic planes. It does not reconstruct or sample a
 distribution-valued inverse-dielectric kernel.
 
-Arbitrary output coordinates can be supplied to `sampleAtomicScreenedInteraction`;
-these values are evaluated analytically too. The former finite-order comparison,
+W(z,z') at arbitrary heights follows from the `R` written to `*_q2d_atomic.dat`;
+`screened_interaction` in `test/check_atomic_screening.py` evaluates it. The former finite-order comparison,
 the `q2d_chebyshev` collocation backend, was removed after validating this one; it
 is kept at the `chebyshev-final` tag, and `test/check_atomic_screening.py` repeats
 the plane solve independently and shows it is the zero-width limit of a smeared

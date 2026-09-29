@@ -194,7 +194,6 @@ static void small() {
     xatu::ExcitonTB x(model,*e,*s); x.brillouinZoneMesh(3); x.initializeHamiltonian();
     x.computeAtomicScreening(arma::mat{{0.2,0,0},{0,0,0}});
     require(x.atomicPlanePositions().n_elem==2,"plane grouping");
-    require(rel(x.sampleAtomicScreenedInteraction(0,x.atomicPlanePositions(),x.atomicPlanePositions()),x.atomicScreeningResults()[0].W)<1e-14,"W sampling at planes");
     x.writeAtomicScreening("atomic_toy.dat");
     x.setPercentage(0.25);
     require(x.atomicScreeningResults().empty(),"parameter change retained stale atomic output");
@@ -207,7 +206,7 @@ static void small() {
     try { x.computeAtomicScreening(arma::mat{{0.2,0,0}}); }
     catch(const std::invalid_argument&) { rejected=true; }
     require(rejected,"unsupported gauge must fail explicitly");
-    std::cout << "PASS small BSE, Gamma regularization, finite-Q, validated references, continuum sampling\n";
+    std::cout << "PASS small BSE, Gamma regularization, finite-Q, validated references\n";
 }
 static void zdecompositionCase(const xatu::SystemConfiguration& model,double cutoff,arma::rowvec Q,
                                double percentage,arma::uword expectedSites) {

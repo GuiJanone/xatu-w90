@@ -133,6 +133,16 @@ def coulomb_blocks(q, G, area, left, right):
     return block_diag(*[cg * np.exp(-kg * distance) for kg, cg in zip(k, c)]).astype(complex)
 
 
+def screened_interaction(R, q, G, planes, area, z, zp):
+    """W(z, z') = v(z, z') + A(z) R A(z')^T at any heights, from the plane solve.
+
+    Index order G*len(z)+i by G*len(zp)+j, as for the plane matrices.
+    """
+    to_planes = coulomb_blocks(q, G, area, z, planes)
+    from_planes = coulomb_blocks(q, G, area, planes, zp)
+    return coulomb_blocks(q, G, area, z, zp) + to_planes @ R @ from_planes
+
+
 def solve_planes(P, B):
     identity = np.eye(len(P))
     R = np.linalg.solve(identity - P @ B, P)

@@ -78,8 +78,8 @@ struct AtomicZDecomposition {
  */
 struct ScreeningCache {
     std::vector<AtomicScreeningResult> atomicResults;
-    // atomicV is the bare kernel at the same q points, kept alongside atomicW so the
-    // z-plane diagnostic can contract with it without a second screening solve.
+    // atomicV is the bare kernel at the same q points, kept alongside atomicW only when the
+    // z-plane diagnostic is requested, so it can contract with it without a second solve.
     std::vector<arma::cx_mat> atomicW, atomicV;
     bool atomicReady = false;
 };
@@ -337,7 +337,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         // decomposition of the returned screened scalar, and the bare-kernel counterparts of
         // both. All are null on the production path, which is then bit-for-bit unchanged.
         std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr, arma::cx_mat* bareResolved = nullptr, std::complex<double>* bareTerm = nullptr);
+        void buildAuxiliaryMesh();
         void ensureAuxiliaryKStates();
+        void diagonalizeAuxiliaryMesh();
         void invalidateScreeningCaches();
         arma::mat readQPointsFile(std::string) const;
 
@@ -347,7 +349,6 @@ class ExcitonTB : public Exciton<SystemTB> {
         void computeAtomicScreening(const arma::mat& qPoints);
         const std::vector<AtomicScreeningResult>& atomicScreeningResults() const { return screeningCache_.atomicResults; }
         const arma::vec& atomicPlanePositions() const { return atomicPlaneZ_; }
-        arma::cx_mat sampleAtomicScreenedInteraction(arma::uword iq, const arma::vec& z, const arma::vec& zp) const;
         void writeAtomicScreening(const std::string& filename) const;
         // Optional z-plane-pair decomposition of the BSE direct term (read-only diagnostic).
         // states holds explicit 1-based exciton indices; empty disables the diagnostic.
