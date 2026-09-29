@@ -48,10 +48,12 @@ class ScreeningConfiguration : public ConfigurationBase{
         bool isotropic = false;
         // Screening model: 2d, q2d_legacy, q2d_atomic or q2d_averaged
         std::string screeningMode = "2d";
-        // Optional bounds of the uniform-z averaging interval of q2d_atomic and q2d_averaged
-        // ('zaverage.zmin', 'zaverage.zmax'). Unset bounds are the extreme atomic planes.
+        // Uniform-z averaging interval of q2d_atomic and q2d_averaged. By default it spans the
+        // extreme atomic planes, widened on each side by 'zaverage.margin' (default 0);
+        // 'zaverage.zmin' and 'zaverage.zmax' replace the bound on their side.
         double zaverage_zmin = std::numeric_limits<double>::quiet_NaN();
         double zaverage_zmax = std::numeric_limits<double>::quiet_NaN();
+        double zaverage_margin = 0.0;
         // Optional q2d_atomic diagnostic: number of lowest exciton states whose BSE direct
         // term is decomposed into z-plane pairs. Explicit 1-based exciton indices;
         // empty means the diagnostic is disabled and nothing extra is computed.

@@ -198,6 +198,7 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
     this->zaverage_zmax_set_  = !std::isnan(cfg.screeningInfo.zaverage_zmax);
     this->zaverage_zmin_      = cfg.screeningInfo.zaverage_zmin;
     this->zaverage_zmax_      = cfg.screeningInfo.zaverage_zmax;
+    this->zaverage_margin_    = cfg.screeningInfo.zaverage_margin;
     this->setAtomicZDecomposition(cfg.screeningInfo.zdecomposition_states);
 
     if (screeningMode == "q2d_atomic" && function == "exciton" && this->potential_ != "rpa") {

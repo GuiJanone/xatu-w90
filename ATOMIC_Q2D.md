@@ -66,12 +66,12 @@ q0 = percentage * nearest nonzero BSE mesh vector
 ```
 
 The double average is analytic. `percentage=0` disables that scalar correction. This preserves the prescription;
-it does not establish its physical convergence. The interval is the extent of the
-atomic planes themselves; `zaverage.zmin` and `zaverage.zmax` override either bound
-and are used **only for this averaging interval**. No margin pads it, and
-`zaverage.margin` is rejected in this mode: a structure whose atoms all share one
-height spans nothing to average, so it requires both bounds explicitly. Nonzero-q W
-is independent of that interval.
+it does not establish its physical convergence. By default the interval is the
+extent of the atomic planes themselves. `zaverage.margin` (default 0) widens it by
+the same amount on both sides, and `zaverage.zmin`, `zaverage.zmax` replace the bound
+on their side; all three are used **only for this averaging interval**. A structure
+whose atoms all share one height needs a margin or both bounds. Nonzero-q W is
+independent of that interval.
 
 The distinct `*_q2d_atomic.dat` format exports the plane heights, G vectors, q
 points, and `P`, `B`, `R`, `W`, `epsilon_at=I-BP`, and

@@ -31,14 +31,17 @@ analytically, in both the solve and the average. In-plane local-field channels a
   and 17-digit precision. Take the reciprocal of the inverse-file head to plot
   epsilon_M. Old files have no definition metadata and must not be mixed with
   new results; retain their original configuration/run provenance.
-- `zaverage.zmin`, `zaverage.zmax` set the averaging interval. Unspecified bounds
-  are the extreme atomic heights themselves, with no margin, so by default the
-  average spans exactly the planes the model provides. All atomic planes must lie
-  inside the interval, and it must have non-zero width: a single-plane structure
-  requires both bounds explicitly. `zaverage.margin` is rejected in this mode
-  rather than silently widening the interval, because the off-diagonal entries of
-  the projected response scale as 1/(zmax-zmin). `thickness` is not the averaging
-  width in this mode. The former `cheb.*` keys are rejected with an error.
+- The averaging interval defaults to the extreme atomic heights themselves, so the
+  average spans exactly the planes the model provides. `zaverage.margin` (default
+  0) widens it by the same amount below and above, which scales with the structure;
+  `zaverage.zmin`, `zaverage.zmax` replace the bound on their side. All atomic planes
+  must lie inside the interval, and it must have non-zero width: a single-plane
+  structure needs a margin or both bounds. The result depends on this choice, since
+  the off-diagonal entries of the projected response scale as 1/(zmax-zmin): for
+  the MoS2 monolayer model at q = 0.2 1/Angstrom, a 1 Angstrom margin lowers
+  epsilon_M from 2.09 to 1.91.
+  The log prints the interval and where each bound came from. `thickness` is not
+  the averaging width in this mode. The former `cheb.*` keys are rejected with an error.
 - Atomic averaging currently requires lattice gauge and reciprocal-space mode.
 - The existing |q+G| < 1e-7 zero-prefactor convention remains: the projected
   inverse head is 1 at exactly q=0. Fit slopes at small **nonzero** q; this is

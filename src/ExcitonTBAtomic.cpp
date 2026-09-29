@@ -29,16 +29,17 @@ void ExcitonTB::ensureAtomicPlanes() {
 std::array<double, 2> ExcitonTB::atomicAveragingInterval(const std::string& context) const {
     if (atomicPlaneZ_.is_empty())
         throw std::runtime_error(context + ": atomic planes are not available yet.");
-    const double lo = zaverage_zmin_set_ ? zaverage_zmin_ : atomicPlaneZ_.min();
-    const double hi = zaverage_zmax_set_ ? zaverage_zmax_ : atomicPlaneZ_.max();
+    const double lo = zaverage_zmin_set_ ? zaverage_zmin_ : atomicPlaneZ_.min() - zaverage_margin_;
+    const double hi = zaverage_zmax_set_ ? zaverage_zmax_ : atomicPlaneZ_.max() + zaverage_margin_;
     if (!(hi > lo) || !std::isfinite(lo + hi))
         throw std::invalid_argument(context + ": the atomic planes span no thickness, so there is "
-                                    "nothing to average over. Set zaverage.zmin and zaverage.zmax explicitly.");
+                                    "nothing to average over. Set zaverage.margin, or zaverage.zmin and zaverage.zmax.");
     if (atomicPlaneZ_.min() < lo || atomicPlaneZ_.max() > hi)
         throw std::invalid_argument(context + ": averaging interval must contain all atomic planes.");
+    const std::string planes = "atomic planes, margin " + std::to_string(zaverage_margin_);
     std::cout << context << ": uniform-z average over [" << lo << ", " << hi << "]"
-              << " (zmin from " << (zaverage_zmin_set_ ? "zaverage.zmin" : "atomic planes")
-              << ", zmax from " << (zaverage_zmax_set_ ? "zaverage.zmax" : "atomic planes") << ")" << std::endl;
+              << " (zmin from " << (zaverage_zmin_set_ ? "zaverage.zmin" : planes)
+              << ", zmax from " << (zaverage_zmax_set_ ? "zaverage.zmax" : planes) << ")" << std::endl;
     return {lo, hi};
 }
 

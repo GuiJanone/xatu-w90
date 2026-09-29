@@ -119,6 +119,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::string screeningMode_ = "2d";
         double zaverage_zmin_ = 0.0;
         double zaverage_zmax_ = 0.0;
+        double zaverage_margin_ = 0.0;
         bool zaverage_zmin_set_ = false;
         bool zaverage_zmax_set_ = false;
         arma::vec atomicPlaneZ_;
