@@ -178,8 +178,8 @@ int main(int argc, char* argv[]){
         q_points.row(0) = screeningConfig->screeningInfo.q;
         const bool legacyQ2D = screeningMode == "q2d_legacy";
 
-        if (screeningMode == "2d") {
-            if (screeningFunction == "polarizability") {
+        if (screeningMode == "2d" || legacyQ2D) {
+            if (screeningFunction == "polarizability" && !legacyQ2D) {
                 if (bulkExciton.mode == "reciprocalspace")
                 {
                     bulkExciton.writeBZtofile();
@@ -190,25 +190,6 @@ int main(int argc, char* argv[]){
                 return 0;
             }
             else if (screeningFunction == "dielectric") {
-                bulkExciton.compute_2D_DielectricMatrix(q_points);
-                bulkExciton.writeDielectricMatrix(output + "_epsilon.dat");
-                bulkExciton.printLoadedScreeningSummary();
-
-                return 0;
-            }
-            else if (screeningFunction == "inversedielectric") {
-                std::cout << "Proceeding with computation of the inverse of a dielectric matrix...\n" << std::endl;
-
-                bulkExciton.compute_2D_DielectricMatrix(q_points);
-                bulkExciton.invertDielectricMatrix();
-                bulkExciton.writeInverseDielectricMatrix(output + "_invepsilon.dat");
-                bulkExciton.printLoadedScreeningSummary();
-
-                return 0;
-            }
-        }
-        else if (legacyQ2D) {
-            if (screeningFunction == "dielectric") {
                 bulkExciton.compute_2D_DielectricMatrix(q_points);
                 bulkExciton.writeDielectricMatrix(output + "_epsilon.dat");
                 bulkExciton.printLoadedScreeningSummary();

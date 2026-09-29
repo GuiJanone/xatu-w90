@@ -252,18 +252,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         void setVectors(arma::ivec);
         void setPotential(std::string);
         void setExchangePotential(std::string);
-        void setTrunLattice(int,double);
         void setq_points_list(arma::mat);
         void setPercentage(double);
-        void setThickness(double);
-
-        // Getters
-        int getNGs() const;
-        double getThickness() const;
-        arma::cx_cube getChiMatrix() const;
-        arma::cx_cube getInverseDielectricMatrix() const;
-        std::vector<std::vector<std::vector<std::complex<double>>>> getPolarizabilityMatrix_as_vector() const;
-        std::vector<std::vector<std::vector<std::complex<double>>>> getInverseDielectricMatrix_as_vector() const;
 
     private:
         // Potentials
@@ -315,8 +305,6 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> compute_2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&);        
         std::complex<double> compute_quasi2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const double);
         std::complex<double> compute_2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const double);        
-        std::complex<double> compute_2D_DielectricMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&);
-        std::complex<double> compute_quasi2D_DielectricMatrixElement(const arma::rowvec &G, const arma::rowvec &G2, const arma::rowvec &q, const double);
         void ensureAtomicPlanes();
         // Uniform-z averaging interval of the atomic backends: the extent of the atomic
         // planes themselves, unless zaverage.zmin/zaverage.zmax override either bound.
@@ -363,7 +351,6 @@ class ExcitonTB : public Exciton<SystemTB> {
         void initializeScreeningAttributes(const ScreeningConfiguration&);
         void initializeScreeningAttributes(const ScreeningConfiguration&, const std::string);
         std::complex<double> computesingleDielectricFunctionMatrixElement();
-        void computesingleInverseDielectricMatrix(std::string);
         void PolarizabilityMesh();
         void compute_2D_DielectricMatrix();
         void compute_2D_DielectricMatrix(std::string);
@@ -372,9 +359,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         // epsilonmatrix = inverse(projected inverse); Invepsilonmatrix = projected inverse.
         void computeAveragedDielectricMatrix(std::string);
         void computeAveragedDielectricMatrix(const arma::mat&);
-        void augment_2D_DielectricMatrix(double);
         void compute_ScreenedPotential_regularization(bool);
-        void compute_2D_PolarizabilityMatrix(std::string);
         void invertDielectricMatrix();
         void BShamiltonian();
         void BShamiltonian(const arma::imat& basis);
