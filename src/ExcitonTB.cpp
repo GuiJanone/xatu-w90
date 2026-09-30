@@ -3166,7 +3166,6 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
             this->compute_ScreenedPotential_regularization(this->isotropic);
         }
     }
-    std::cout << "this->nReciprocalVectors: " << this->nReciprocalVectors << std::endl;
     std::cout << "Initializing Bethe-Salpeter matrix... " << std::flush;
 
     HBS_ = arma::zeros<cx_mat>(basisDimBSE, basisDimBSE);
@@ -3716,10 +3715,8 @@ void ExcitonTB::printScreeningSummary() {
         std::cout << "Matrix representation: G,G' dielectric matrix" << std::endl;
     }
 
-    std::cout << "Loaded matrix dimension: 0 x 0" << std::endl;
-    std::cout << "Stored screening object: none" << std::endl;
     if (this->potential_ == "rpa") {
-        std::cout << "RPA screening: # Dielectric values eps_m eps_s r0 do not define the RPA interaction." << std::endl;
+        std::cout << "The # Dielectric values of the exciton file are not used by the rpa potential." << std::endl;
     }
 }
 
