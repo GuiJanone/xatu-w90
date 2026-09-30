@@ -1,5 +1,7 @@
 #pragma once
 #include <armadillo>
+#include <atomic>
+#include <chrono>
 #include "xatu/Result.hpp"
 
 #ifndef constants
@@ -31,6 +33,51 @@ bool checkIfTriangular(const arma::cx_mat&);
 
 /* Screening */
 double regularizedHead(double V0, double epsilon);
+
+/**
+ * Progress report for a long loop: the task on one line, then, once the loop has run for
+ * more than a few seconds, one line per 10% of the iterations, and the total time at the end.
+ * Short loops therefore print only the task and its time. tick() may be called from inside
+ * an OpenMP parallel loop.
+ */
+class Progress {
+    public:
+        Progress(const std::string& task, uint64_t total)
+            : total_(total), start_(std::chrono::steady_clock::now()) {
+            std::cout << task << "..." << std::endl;
+        }
+        void tick() {
+            const uint64_t count = ++count_;
+            const uint64_t tenth = total_ == 0 ? 10 : 10*count/total_;
+            uint64_t reported = reported_.load();
+            while (tenth > reported) {
+                if (reported_.compare_exchange_weak(reported, tenth)) {
+                    if (tenth < 10 && seconds() > quietSeconds) {
+                        #pragma omp critical(xatu_progress)
+                        std::cout << "  " << 10*tenth << "% done (" << formatSeconds() << ")" << std::endl;
+                    }
+                    break;
+                }
+            }
+        }
+        void finish() const {
+            std::cout << "  Done in " << formatSeconds() << std::endl;
+        }
+    private:
+        static constexpr double quietSeconds = 2.0;
+        double seconds() const {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
+        }
+        std::string formatSeconds() const {
+            char text[32];
+            std::snprintf(text, sizeof(text), "%.1f s", seconds());
+            return text;
+        }
+        uint64_t total_;
+        std::atomic<uint64_t> count_{0};
+        std::atomic<uint64_t> reported_{0};
+        std::chrono::steady_clock::time_point start_;
+};
 
 /** Routine to pretty print the eigenenergies from the BSE calculation. Computes number of degenerate states 
 * corresponding to each energy level. 

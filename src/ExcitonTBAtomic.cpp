@@ -5,27 +5,6 @@
 #include <cmath>
 
 namespace xatu {
-namespace {
-// Reports a loop over many points as a header line and one line per 10% of the points, so the
-// log stays a few lines long however many points there are.
-class Progress {
-public:
-    Progress(const std::string& task, arma::uword total) : total_(total) {
-        std::cout << task << std::endl;
-    }
-    void done(arma::uword count) {
-        const arma::uword percent = 100*count/total_;
-        if (percent >= next_) {
-            std::cout << "  " << percent/10*10 << "% done" << std::endl;
-            next_ = percent/10*10 + 10;
-        }
-    }
-private:
-    arma::uword total_;
-    arma::uword next_ = 10;
-};
-}
-
 void ExcitonTB::ensureAtomicPlanes() {
     if ((screeningMode_ != "q2d_atomic" && screeningMode_ != "q2d_averaged") || mode_ != "reciprocalspace")
         throw std::invalid_argument("Atomic screening requires q2d_atomic or q2d_averaged in reciprocalspace.");
@@ -113,8 +92,9 @@ void ExcitonTB::computeAtomicScreening(const arma::mat& qPoints) {
     for (arma::uword i=0; i<qPoints.n_rows; ++i) {
         results.push_back(computeAtomicAtQ(qPoints.row(i)));
         largestResidual=std::max(largestResidual,results.back().residual);
-        progress.done(i+1);
+        progress.tick();
     }
+    progress.finish();
     std::cout << "Largest relative residual of the screening solve: " << largestResidual << std::endl;
     screeningCache_.atomicResults=std::move(results);
     Chimatrix_.reset(); epsilonmatrix_.reset(); Invepsilonmatrix_.reset(); averagedWmatrix_.reset();
@@ -178,14 +158,15 @@ void ExcitonTB::buildAtomicWStack() {
     // it, so it is kept only when that diagnostic was requested.
     const bool keepBare=atomicZDecompositionRequested();
     std::vector<arma::cx_mat> stack(qs.n_rows), bare(keepBare ? qs.n_rows : 0);
-    Progress progress("Computing the screened interaction W(q) on the BSE k mesh ("
-                      + std::to_string(qs.n_rows) + " q points)", qs.n_rows);
+    Progress progress("Computing the screened interaction W(q) at the " + std::to_string(qs.n_rows)
+                      + " q points of the BSE k mesh", qs.n_rows);
     for (arma::uword iq=0; iq<qs.n_rows; ++iq) {
         AtomicScreeningResult r=computeAtomicAtQ(qs.row(iq));
         if (keepBare) bare[iq]=std::move(r.B);
         stack[iq]=std::move(r.W);
-        progress.done(iq+1);
+        progress.tick();
     }
+    progress.finish();
     screeningCache_.atomicW=std::move(stack);
     screeningCache_.atomicV=std::move(bare);
     screeningCache_.atomicReady=true;

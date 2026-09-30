@@ -1037,6 +1037,7 @@ void ExcitonTB::diagonalizeAuxiliaryMesh() {
     const arma::uword nk = this->nk_aux_;
     this->eigveckStack_.set_size(basisdim, basisdim, nk);
     this->eigvalkStack_.set_size(basisdim, nk);
+    Progress diagonalization("Diagonalizing H0 at the " + std::to_string(nk) + " k points of the auxiliary screening mesh", nk);
     for (arma::uword ik = 0; ik < nk; ++ik) {
         arma::vec eigenvalues(basisdim);
         arma::cx_mat eigenvectors(basisdim, basisdim);
@@ -1045,7 +1046,9 @@ void ExcitonTB::diagonalizeAuxiliaryMesh() {
         eigenvectors = this->fixGlobalPhase(eigenvectors);
         this->eigvalkStack_.col(ik) = eigenvalues;
         this->eigveckStack_.slice(ik) = eigenvectors;
+        diagonalization.tick();
     }
+    diagonalization.finish();
 }
 
 /**
@@ -1445,7 +1448,7 @@ void ExcitonTB::initializeResultsH0(){
     system_->calculateInverseReciprocalMatrix();
     std::complex<double> imag(0, 1);
 
-    std::cout << "Diagonalizing H0 for all k points... " << std::flush;
+    Progress diagonalization("Diagonalizing H0 at the " + std::to_string(nk) + " k points of the BSE mesh", nk);
     for (uint i = 0; i < nk; i++){
         arma::rowvec k = system->kpoints.row(i);
         system->solveBands(k, auxEigVal, auxEigvec);
@@ -1466,18 +1469,19 @@ void ExcitonTB::initializeResultsH0(){
             eigvecKQStack_.slice(i) = eigvecKStack.slice(i);
             eigvalKQStack_.col(i) = eigvalKStack.col(i);
         };
-        
+        diagonalization.tick();
     };
-    std::cout << "Done" << std::endl;
+    diagonalization.finish();
 
     if(this->mode == "realspace"){
-        std::cout << "Computing lattice Fourier transform... " << std::flush;
+        Progress transform("Computing the lattice Fourier transform at the " + std::to_string(system->meshBZ.n_rows) + " k points", system->meshBZ.n_rows);
 
         potptr directPotential = selectPotential(this->potential_);
         #pragma omp parallel for
         for (unsigned int i = 0; i < system->meshBZ.n_rows; i++){
             // BIGGEST BOTTLENECK OF THE CODE
-            initializeMotifFT(i, cells, directPotential);     
+            initializeMotifFT(i, cells, directPotential);
+            transform.tick();
 
                 /* AJU 24-11-23: Progress bar does not work properly with parallel for 
                    Fix it or remove it direcly? */
@@ -1489,7 +1493,7 @@ void ExcitonTB::initializeResultsH0(){
                 //     displayNext += step;
                 // }
         }
-        std::cout << "Done\n" << std::endl;
+        transform.finish();
     }
 
     if (this->mode == "reciprocalspace" && this->isscreeningset == true){
@@ -1499,9 +1503,7 @@ void ExcitonTB::initializeResultsH0(){
             buildAuxiliaryMesh();
         }
        
-        std::cout << "Diagonalizing H0(k) for all k points in the coarser BZ mesh... " << std::flush;
         diagonalizeAuxiliaryMesh();
-        std::cout << "Done" << std::endl;
     }
 
     if(this->exchange){
@@ -3166,12 +3168,11 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
             this->compute_ScreenedPotential_regularization(this->isotropic);
         }
     }
-    std::cout << "Initializing Bethe-Salpeter matrix... " << std::flush;
-
     HBS_ = arma::zeros<cx_mat>(basisDimBSE, basisDimBSE);
     
     // To be able to parallelize over the triangular matrix, we build
     uint64_t loopLength = basisDimBSE*(basisDimBSE + 1)/2.;
+    Progress assembly("Initializing Bethe-Salpeter matrix (dimension " + std::to_string(basisDimBSE) + ")", loopLength);
 
     // https://stackoverflow.com/questions/242711/algorithm-for-index-numbers-of-triangular-matrix-coefficients
     #pragma omp parallel for
@@ -3234,6 +3235,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         else{
             HBS_(i, j) =  - (D - X);
         };
+        assembly.tick();
     }
        
     HBS_ = HBS + HBS.t();
@@ -3249,7 +3251,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
 
     }
     this->assembledBasis_ = basisStates;
-    std::cout << "Done" << std::endl;
+    assembly.finish();
 };
 
 /**
@@ -3265,6 +3267,7 @@ ResultTB* ExcitonTB::diagonalizeRaw(std::string method, int nstates){
         throw std::invalid_argument("diagonalizeRaw(): BSE Hamiltonian is not initialized.");
     }
 
+    const auto start = std::chrono::steady_clock::now();
     std::cout << "Solving BSE with ";
     arma::vec eigval;
     arma::cx_mat eigvec;
@@ -3285,7 +3288,8 @@ ResultTB* ExcitonTB::diagonalizeRaw(std::string method, int nstates){
         eigval = arma::real(cx_eigval);
     }
     
-    std::cout << "Done" << std::endl;
+    std::printf("Done in %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    std::fflush(stdout);
 
     return new ResultTB(this, eigval, eigvec);
 }
