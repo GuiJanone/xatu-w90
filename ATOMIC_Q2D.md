@@ -76,9 +76,12 @@ For q2d_atomic, epsilon is the sum of the G=0 block of B over the sum of the G=0
 block of W at q0, i.e. every ordered pair of planes weighted equally, because the
 q=0 term multiplies plane-summed densities. No averaging window enters, so the
 `zaverage.*` keys do not affect q2d_atomic. The other modes use: coulomb,
-epsilon = 1 (head 2 V0); keldysh, 1 + r0 q0; 2d and q2d_legacy, epsilon_M(q0)
-averaged over q0 and the perpendicular direction; q2d_averaged, its window-averaged
-bare over screened interaction. The log prints V0, epsilon, x and the head.
+epsilon = 1 (head 2 V0); keldysh, 1 + r0 q0; 2d and q2d_legacy, epsilon_M(q0);
+q2d_averaged, its window-averaged bare over screened interaction. The disk average
+covers every direction, so with `isotropic false` in the screening file every rpa mode
+averages epsilon over q0 and the perpendicular direction, which is exact to first order
+for anisotropic screening; hexagonal and square lattices are isotropic at that order.
+The log prints V0, epsilon, x and the head.
 
 The head enters the BSE as -W00(0)/N_k times the identity, so it shifts every
 exciton level rigidly and changes neither splittings, wavefunctions nor oscillator

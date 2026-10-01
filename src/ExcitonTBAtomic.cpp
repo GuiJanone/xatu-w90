@@ -187,26 +187,34 @@ void ExcitonTB::computeAtomicRegularization() {
     const arma::rowvec q0=percentage_*ks.row(1);
     const double k=arma::norm(q0);
     if (k<1e-7) throw std::invalid_argument("Atomic regularization q0 falls inside the omitted singular block.");
-    const auto result=computeAtomicAtQ(q0);
-    // The mode's own bare and screened scalar interaction at q0, whose ratio is epsilon(q0).
-    double bare=0, screened=0;
-    if (screeningMode_=="q2d_averaged") {
-        // Both coordinates averaged over the window, as in the Wbar the BSE contracts.
-        // averageAtomicHead returns c*bareFactor + a^T R a, so zeroing R leaves the bare part.
-        const std::array<double,2> interval=atomicAveragingInterval("q2d_averaged W00(q=0)");
-        AtomicScreeningResult bareResult=result;
-        bareResult.R.zeros();
-        bare=std::real(averageAtomicHead(bareResult,atomicPlaneZ_,k,coulomb_2D_FT(q0),interval[0],interval[1]));
-        screened=std::real(averageAtomicHead(result,atomicPlaneZ_,k,coulomb_2D_FT(q0),interval[0],interval[1]));
-    }
-    else {
-        // The q=0 term multiplies plane-summed densities, so weight every ordered pair of planes
-        // equally in the G=0 block. No averaging window enters.
-        const arma::uword n=atomicPlaneZ_.n_elem;
-        bare=arma::accu(arma::real(result.B.submat(0,0,n-1,n-1)));
-        screened=arma::accu(arma::real(result.W.submat(0,0,n-1,n-1)));
-    }
-    setRegularizedHead(k,coulomb_2D_FT(q0),bare/screened);
+    // The mode's own bare over screened scalar interaction at momentum q.
+    auto epsilonAt=[&](const arma::rowvec& q) {
+        const auto result=computeAtomicAtQ(q);
+        double bare=0, screened=0;
+        if (screeningMode_=="q2d_averaged") {
+            // Both coordinates averaged over the window, as in the Wbar the BSE contracts.
+            // averageAtomicHead returns c*bareFactor + a^T R a, so zeroing R leaves the bare part.
+            const std::array<double,2> interval=atomicAveragingInterval("q2d_averaged W00(q=0)");
+            AtomicScreeningResult bareResult=result;
+            bareResult.R.zeros();
+            bare=std::real(averageAtomicHead(bareResult,atomicPlaneZ_,k,coulomb_2D_FT(q),interval[0],interval[1]));
+            screened=std::real(averageAtomicHead(result,atomicPlaneZ_,k,coulomb_2D_FT(q),interval[0],interval[1]));
+        }
+        else {
+            // The q=0 term multiplies plane-summed densities, so weight every ordered pair of planes
+            // equally in the G=0 block. No averaging window enters.
+            const arma::uword n=atomicPlaneZ_.n_elem;
+            bare=arma::accu(arma::real(result.B.submat(0,0,n-1,n-1)));
+            screened=arma::accu(arma::real(result.W.submat(0,0,n-1,n-1)));
+        }
+        return bare/screened;
+    };
+    // The head averages W over every direction of the disk. To first order in q the screening is
+    // a rank-2 tensor, so for anisotropic systems the average over q0 and the perpendicular
+    // direction is exact at that order, as in the 2d mode.
+    const double epsilon=isotropic ? epsilonAt(q0)
+                                   : 0.5*(epsilonAt(q0)+epsilonAt(arma::rowvec{-q0(1),q0(0),0}));
+    setRegularizedHead(k,coulomb_2D_FT(q0),epsilon);
     if (!std::isfinite(W00_at_0_)) throw std::runtime_error("Non-finite atomic q=0 regularization.");
     // Bare counterpart for the optional z-plane diagnostic: the same rule with no screening.
     V00_at_0_=regularizedHead(coulomb_2D_FT(q0),1.0);

@@ -118,9 +118,11 @@ static std::unique_ptr<xatu::ScreeningConfiguration> screeningConfig(const std::
 }
 // A nonnegative margin replaces the explicit [-2,2] averaging window by the planes plus margin.
 static arma::cx_mat smallBSE(const xatu::SystemConfiguration& model,const std::string& mode,
-                            double percentage,arma::rowvec Q={0,0,0},double cutoff=0,double margin=-1) {
+                            double percentage,arma::rowvec Q={0,0,0},double cutoff=0,double margin=-1,
+                            bool isotropic=true) {
     auto e=excitonConfig(); e->excitonInfo.percentage=percentage; e->excitonInfo.Q=Q;
     auto s=screeningConfig(mode);
+    s->screeningInfo.isotropic=isotropic;
     if (margin>=0) {
         s->screeningInfo.zaverage_zmin=std::numeric_limits<double>::quiet_NaN();
         s->screeningInfo.zaverage_zmax=std::numeric_limits<double>::quiet_NaN();
@@ -194,6 +196,21 @@ static void headRegularization() {
     std::cout << "single plane: q2d_atomic vs 2d BSE relative difference " << singlePlane << std::endl;
     require(singlePlane<1e-6,"single-plane q2d_atomic and 2d heads disagree");
 
+    // Anisotropic screening: hBN stretched along y loses its threefold axis, so the screening
+    // differs between directions already at linear order in q. With isotropic false the head
+    // averages q0 and its perpendicular in every mode, so 2d and q2d_atomic must still agree.
+    xatu::SystemConfiguration stretched("examples/material_models/hBN.model");
+    stretched.systemInfo.bravaisLattice.col(1)*=1.4;
+    stretched.systemInfo.bravaisVectors.col(1)*=1.4;
+    stretched.systemInfo.motif.col(1)*=1.4;
+    const arma::cx_mat stretched2d=smallBSE(stretched,"2d",0.5,{0,0,0},0,-1,false);
+    const double anisotropy=rel(stretched2d,smallBSE(stretched,"2d",0.5,{0,0,0},0,-1,true));
+    const double anisotropicPlane=rel(smallBSE(stretched,"q2d_atomic",0.5,{0,0,0},0,-1,false),stretched2d);
+    std::cout << "stretched single plane: 2d head along q0 alone vs both directions " << anisotropy
+              << "; q2d_atomic vs 2d BSE relative difference " << anisotropicPlane << std::endl;
+    require(anisotropy>1e-6,"stretched toy model is not anisotropic enough to test the head");
+    require(anisotropicPlane<1e-6,"anisotropic single-plane q2d_atomic and 2d heads disagree");
+
     // The q2d_atomic head uses no averaging window, so neither the window nor a margin moves it.
     xatu::SystemConfiguration buckled("examples/material_models/hBN.model");
     buckled.systemInfo.motif(0,2)=-0.7; buckled.systemInfo.motif(1,2)=0.7;
@@ -201,7 +218,7 @@ static void headRegularization() {
     require(rel(smallBSE(buckled,"q2d_atomic",0.5,{0,0,0},0,0.0),windowed)<1e-14 &&
             rel(smallBSE(buckled,"q2d_atomic",0.5,{0,0,0},0,1.5),windowed)<1e-14,
             "q2d_atomic head depends on the averaging window");
-    std::cout << "PASS head regularization: Keldysh disk average, Eq. C.21 limit, single-plane 2d = q2d_atomic, window independence\n";
+    std::cout << "PASS head regularization: Keldysh disk average, Eq. C.21 limit, single-plane 2d = q2d_atomic (isotropic and anisotropic), window independence\n";
 }
 
 static void small() {
