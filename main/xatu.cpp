@@ -24,6 +24,7 @@ int main(int argc, char* argv[]){
     TCLAP::ValueArg<int>    statesArg("n", "states", "Specify number of exciton states to show.", false, 8, "No. states", cmd);
     TCLAP::ValueArg<int>    precisionArg("p", "precision", "Desired energy precision. Used to compute degeneracies.", false, 6, "No. decimals", cmd);
     TCLAP::SwitchArg        spinArg("s", "spin", "Compute exciton spin and write it to file.", cmd, false);
+    TCLAP::SwitchArg        layersArg("l", "layers", "Compute the joint electron-hole layer probabilities and write them to file. Needs layer.zcuts in the exciton file.", cmd, false);
     TCLAP::ValueArg<int>    dftArg("d", "dft", "Indicates that the system file is a .outp CRYSTAL file.", false, -1, "No. Fock matrices", cmd);
     TCLAP::ValueArg<int>    w90Arg("w", "w90", "Indicates that the system file is a tb.dat Wannier90 file.", false, -1, "No. electrons  ", cmd);
     TCLAP::SwitchArg        absorptionArg("a", "absorption", "Computes the absorption spectrum.", cmd, false);
@@ -135,6 +136,11 @@ int main(int argc, char* argv[]){
     }
 
     bulkExciton.verifypotential();
+
+    // Check the layer assignment now rather than after the BSE is solved
+    if (layersArg.isSet()){
+        bulkExciton.orbitalLayers();
+    }
 
     cout << std::left << std::setw(30) << "System configuration file: " << std::setw(10) << systemfile << endl;
     cout << std::left << std::setw(30) << "Exciton configuration file: " << std::setw(10) << excitonfile << endl;
@@ -370,6 +376,17 @@ int main(int argc, char* argv[]){
 
         std::cout << "Writing excitons spin fo file: " << filename_spin << std::endl;
         results->writeSpin(nstates, textfile_spin);
+    }
+
+    bool writeLayers = layersArg.isSet();
+    if(writeLayers){
+        std::string filename_layers = output + ".layers";
+        FILE* textfile_layers = fopen(filename_layers.c_str(), "w");
+
+        std::cout << "Writing layer character to file: " << filename_layers << std::endl;
+        results->writeLayerCharacter(nstates, textfile_layers);
+
+        fclose(textfile_layers);
     }
 
     auto stop = high_resolution_clock::now();

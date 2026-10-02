@@ -34,6 +34,9 @@ bool checkIfTriangular(const arma::cx_mat&);
 /* Screening */
 double regularizedHead(double V0, double epsilon);
 
+/* Layers */
+arma::uvec layerIndices(const arma::vec& z, const arma::vec& zcuts);
+
 /**
  * Progress report for a long loop: the task on one line, then, once the loop has run for
  * more than a few seconds, one line per 10% of the iterations, and the total time at the end.

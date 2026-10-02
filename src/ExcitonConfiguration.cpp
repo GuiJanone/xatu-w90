@@ -111,6 +111,10 @@ void ExcitonConfiguration::parseContent(){
         else if(arg == "percentage"){
             excitonInfo.percentage = parseScalar<double>(content[0]);
         }
+        else if(arg == "layer.zcuts"){
+            std::vector<double> zcuts = parseLine<double>(content[0]);
+            excitonInfo.layerZcuts = arma::vec(zcuts);
+        }
         else{    
             std::cout << "Unexpected argument: " << arg << ", skipping block..." << std::endl;
         }
@@ -133,6 +137,10 @@ void ExcitonConfiguration::checkContentCoherence(){
     };
     if(excitonInfo.eps.empty()){
         throw std::logic_error("'dielectric' must be specified");
+    };
+    if(!excitonInfo.layerZcuts.is_finite() ||
+       (excitonInfo.layerZcuts.n_elem > 1 && arma::any(arma::diff(excitonInfo.layerZcuts) <= 0))){
+        throw std::invalid_argument("'layer.zcuts' must be finite heights in strictly increasing order.");
     };
     if(excitonInfo.nbands == 0 && excitonInfo.bands.empty()){
         throw std::invalid_argument("Must specify 'nbands' or 'bandlist' parameters");

@@ -195,4 +195,24 @@ double regularizedHead(double V0, double epsilon){
     return 2*V0*diskFactor;
 }
 
+/**
+ * Layer of each height, for layers separated by the planes z = zcuts.
+ * @details Layer 0 lies below the first cut, layer i between cuts i-1 and i. A height on a
+ * cut belongs to neither side and is rejected.
+ * @param z Heights, e.g. the motif z column.
+ * @param zcuts Strictly increasing cut heights, in the units of z.
+ * @return Zero-based layer index of each height.
+ */
+arma::uvec layerIndices(const arma::vec& z, const arma::vec& zcuts){
+    const double tolerance = 1E-6;
+    arma::uvec layer(z.n_elem);
+    for (arma::uword i = 0; i < z.n_elem; i++){
+        if (arma::any(arma::abs(zcuts - z(i)) < tolerance)){
+            throw std::invalid_argument("layerIndices: height " + std::to_string(z(i)) + " lies on a layer cut.");
+        }
+        layer(i) = arma::accu(zcuts < z(i));
+    }
+    return layer;
+}
+
 }

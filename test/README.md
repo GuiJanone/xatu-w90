@@ -22,6 +22,25 @@ structurally incomplete files, and repeats the reconstruction check outside XATU
 python test/test_read_zdecomposition.py [path/to/output_zdecomposition.dat]
 ```
 
+`layers.cpp` covers the layer features on a toy bilayer made of two hBN layers.
+For `ResultTB::layerCharacter` it checks:
+- the normalization;
+- a brute-force sum of `|Psi|^2` built from the basis rows;
+- spinX-style one-body marginals;
+- the existing real-space route (`realSpaceWavefunction`) summed over the supercell;
+- a permuted assembly basis;
+- the mirror symmetry `P(1,1) = P(2,2)`, `P(1,2) = P(2,1)` per degenerate multiplet.
+
+For `decouple.hoppings` and `decouple.localfields` it checks that the right
+polarizability entries vanish and nothing else changes, and that both options
+reject invalid setups. Build it like `atomic_screening.cpp` and run it from the
+repository root:
+
+```
+g++ -O2 -Iinclude test/layers.cpp -L. -lxatu -larmadillo -lopenblas -llapack -larpack -fopenmp -lgfortran -o test/bin/layers.x
+OMP_NUM_THREADS=4 test/bin/layers.x
+```
+
 `check_atomic_screening.py` is an independent check of a `*_q2d_atomic.dat` file:
 it takes only P, the plane heights, G and q from it, rebuilds the bare kernel B
 and the solve R = (I-PB)^-1 P, W = B+BRB with numpy, and compares with what XATU

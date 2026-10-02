@@ -56,6 +56,9 @@ class ExcitonConfiguration : public ConfigurationBase{
         double regularization = 0.0;
         // Percentage of norm of k0, where k0 is the k point in the BZ mesh closer to the origin, for regularization
         double percentage = 0.5;
+        // Heights (strictly increasing) of the planes that separate the layers, for layer
+        // projections. Empty means no layer assignment.
+        arma::vec layerZcuts = {};
     };
 
     public:

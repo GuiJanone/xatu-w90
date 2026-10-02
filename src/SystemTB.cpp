@@ -6,6 +6,9 @@
 
 namespace xatu {
 
+// Hartree to eV, as used when the Fock matrices come from CRYSTAL in atomic units
+static const double auToEV = 27.2;
+
 // -------------------- Constructors and destructor --------------------
 
 /**
@@ -112,13 +115,36 @@ arma::cx_mat SystemTB::overlap(arma::rowvec k) const{
 */
 void SystemTB::solveBands(arma::rowvec& k, arma::vec& eigval, arma::cx_mat& eigvec) const {
 	arma::cx_mat h = hamiltonian(k);
-	double auToEV = 27.2;
 
 	if (!overlapMatrices.empty()){
 		if (isAU){
 			h *= auToEV;
 		}
 		orthogonalize_hamiltonian(k, h);	
+	}
+
+	arma::eig_sym(eigval, eigvec, h);
+}
+
+/**
+ * Method to obtain the bands at k with part of the Bloch matrices removed.
+ * @details Every element of H(k) and S(k) where mask is 0 is set to zero before solving, with
+ * the same energy units and Lowdin orthogonalization as solveBands. A mask that is 1 between
+ * orbitals of the same layer and 0 otherwise gives the bands of the decoupled layers.
+ * @param k kpoint where we want the eigenvalues and eigenvectors.
+ * @param mask basisdim x basisdim matrix of zeros and ones.
+ * @param eigval Vector to store the energies of the system.
+ * @param eigvec Complex matrix to store eigenvectors.
+*/
+void SystemTB::solveBands(const arma::rowvec& k, const arma::mat& mask, arma::vec& eigval, arma::cx_mat& eigvec) const {
+	arma::cx_mat h = hamiltonian(k) % mask;
+
+	if (!overlapMatrices.empty()){
+		if (isAU){
+			h *= auToEV;
+		}
+		const arma::cx_mat sRoot = inverseSquareRoot(overlap(k) % mask, k);
+		h = sRoot * h * sRoot;
 	}
 
 	arma::eig_sym(eigval, eigvec, h);
@@ -150,7 +176,16 @@ void SystemTB::orthogonalize_hamiltonian(const arma::rowvec& k, arma::cx_mat& ha
  * @return S(k)^-1/2.
 */
 arma::cx_mat SystemTB::lowdinMatrix(const arma::rowvec& k) const {
-	arma::cx_mat s = overlap(k);
+	return inverseSquareRoot(overlap(k), k);
+}
+
+/**
+ * S^-1/2 of a Hermitian, positive definite overlap matrix.
+ * @param s Overlap matrix.
+ * @param k kpoint it belongs to, for the error messages.
+ * @return S^-1/2.
+*/
+arma::cx_mat SystemTB::inverseSquareRoot(const arma::cx_mat& s, const arma::rowvec& k) const {
 	arma::vec eigval;
 	arma::cx_mat eigvec;
 	const std::string kLabel = "k = (" + std::to_string(k(0)) + ", " + std::to_string(k(1)) + ", " + std::to_string(k(2)) + ")";

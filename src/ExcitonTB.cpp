@@ -130,6 +130,7 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     this->exchangePotential_ = cfg.excitonInfo.exchangePotential;
 
     this->percentage_ = percentage;
+    this->layerZcuts_ = cfg.excitonInfo.layerZcuts;
     invalidateScreeningCaches();
 
     if (cfg.excitonInfo.Gcutoff_found){
@@ -148,6 +149,33 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     } else if (this->mode == "realspace"){
         std::cout << "Doing nothing for now\n";
     }
+}
+
+/**
+ * Layer of every orbital of the basis, from the layer.zcuts of the exciton file.
+ * @details Each atom is assigned by its motif height, and its orbitals inherit that layer.
+ * Every layer must hold at least one atom.
+ * @return Zero-based layer index of each of the basisdim orbitals.
+ */
+arma::uvec ExcitonTB::orbitalLayers() const {
+    if (layerZcuts_.is_empty()){
+        throw std::invalid_argument("Layer assignment requires 'layer.zcuts' in the exciton file.");
+    }
+    const arma::uvec atomLayer = layerIndices(system_->motif.col(2), layerZcuts_);
+    for (arma::uword layer = 0; layer <= layerZcuts_.n_elem; layer++){
+        if (!arma::any(atomLayer == layer)){
+            throw std::invalid_argument("layer.zcuts: layer " + std::to_string(layer + 1) + " contains no atom.");
+        }
+    }
+
+    arma::uvec orbitalLayer(system_->basisdim);
+    arma::uword orbital = 0;
+    for (int atom = 0; atom < system_->natoms; atom++){
+        const int norbitals = system_->orbitals(system_->motif(atom, 3));
+        orbitalLayer.subvec(orbital, orbital + norbitals - 1).fill(atomLayer(atom));
+        orbital += norbitals;
+    }
+    return orbitalLayer;
 }
 
 /*
@@ -200,6 +228,20 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
     this->zaverage_zmax_      = cfg.screeningInfo.zaverage_zmax;
     this->zaverage_margin_    = cfg.screeningInfo.zaverage_margin;
     this->setAtomicZDecomposition(cfg.screeningInfo.zdecomposition_states);
+    this->decoupleHoppings_    = cfg.screeningInfo.decoupleHoppings;
+    this->decoupleLocalFields_ = cfg.screeningInfo.decoupleLocalFields;
+    this->sameLayerOrbitals_.reset();
+    if (decoupleHoppings_ || decoupleLocalFields_){
+        const arma::uvec orbitalLayer = orbitalLayers();
+        if (decoupleHoppings_){
+            sameLayerOrbitals_.zeros(orbitalLayer.n_elem, orbitalLayer.n_elem);
+            for (arma::uword i = 0; i < orbitalLayer.n_elem; i++){
+                for (arma::uword j = 0; j < orbitalLayer.n_elem; j++){
+                    sameLayerOrbitals_(i, j) = orbitalLayer(i) == orbitalLayer(j) ? 1 : 0;
+                }
+            }
+        }
+    }
 
     if (screeningMode == "q2d_atomic" && function == "exciton" && this->potential_ != "rpa") {
         throw std::invalid_argument("This screening mode with function = exciton requires potential = rpa.");
@@ -1042,13 +1084,53 @@ void ExcitonTB::diagonalizeAuxiliaryMesh() {
         arma::vec eigenvalues(basisdim);
         arma::cx_mat eigenvectors(basisdim, basisdim);
         arma::rowvec k = this->kpoints_aux_.row(ik);
-        this->system_->solveBands(k, eigenvalues, eigenvectors);
+        solveScreeningBands(k, eigenvalues, eigenvectors);
         eigenvectors = this->fixGlobalPhase(eigenvectors);
         this->eigvalkStack_.col(ik) = eigenvalues;
         this->eigveckStack_.slice(ik) = eigenvectors;
         diagonalization.tick();
     }
     diagonalization.finish();
+    checkDecoupledWindow(this->eigvalkStack_);
+}
+
+/**
+ * Bands entering the screening polarizability at k.
+ * @details Those of H0, or with decouple.hoppings those of the layers with every interlayer
+ * element of H(k) and S(k) removed. The BSE always uses the bands of H0.
+ */
+void ExcitonTB::solveScreeningBands(arma::rowvec& k, arma::vec& eigval, arma::cx_mat& eigvec) const {
+    if (decoupleHoppings_){
+        system_->solveBands(k, sameLayerOrbitals_, eigval, eigvec);
+    }
+    else{
+        system_->solveBands(k, eigval, eigvec);
+    }
+}
+
+/**
+ * With decouple.hoppings, identical layers make every band degenerate with its copy in the
+ * other layer, and eig_sym returns an arbitrary combination of the two. The polarizability is
+ * still well defined if both bands of each pair are inside the screening window or both out,
+ * so a window edge between degenerate bands is rejected.
+ * @param energies Bands (rows) at each auxiliary k point (columns).
+ */
+void ExcitonTB::checkDecoupledWindow(const arma::mat& energies) const {
+    if (!decoupleHoppings_){
+        return;
+    }
+    const double tolerance = 1E-6;
+    const int lowest = system_->fermiLevel + 1 - nvalencebands_;
+    const int highest = system_->fermiLevel + nconductionbands_;
+    for (arma::uword k = 0; k < energies.n_cols; k++){
+        const bool lowerEdge = lowest > 0 && energies(lowest, k) - energies(lowest - 1, k) < tolerance;
+        const bool upperEdge = highest + 1 < (int)energies.n_rows && energies(highest + 1, k) - energies(highest, k) < tolerance;
+        if (lowerEdge || upperEdge){
+            throw std::invalid_argument("decouple.hoppings: the screening band window ends inside a degenerate pair "
+                                        "of bands. Change valence.bands or conduction.bands so that each pair is "
+                                        "entirely inside or outside the window.");
+        }
+    }
 }
 
 /**
@@ -3710,6 +3792,12 @@ void ExcitonTB::printScreeningSummary() {
         ensureAtomicPlanes();
         std::cout << "Matrix representation: (G,atomic plane), analytic point-density RPA" << std::endl;
         std::cout << "Atomic planes: " << atomicPlaneZ_.n_elem << "; dimension: " << trunreciprocalLattice_.n_rows*atomicPlaneZ_.n_elem << std::endl;
+        if (decoupleHoppings_) {
+            std::cout << "Approximation: polarizability from layer-decoupled bands (decouple.hoppings); BSE bands unchanged" << std::endl;
+        }
+        if (decoupleLocalFields_) {
+            std::cout << "Approximation: interlayer local fields G != G' removed from the polarizability (decouple.localfields)" << std::endl;
+        }
         if (atomicZDecompositionRequested()) {
             std::cout << "z-plane-pair decomposition of the BSE direct term: enabled for "
                       << zDecompositionStates_.n_elem << " exciton state(s) (read-only diagnostic)" << std::endl;

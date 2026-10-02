@@ -2,7 +2,9 @@
 #define RESULTTB_CPP
 
 #include <complex>
+#include <map>
 #include "xatu/ResultTB.hpp"
+#include "xatu/ExcitonTB.hpp"
 
 namespace xatu {
 
@@ -92,6 +94,105 @@ arma::cx_vec ResultTB::spinX(const arma::cx_vec& coefs){
     return results;
 }
 
+
+/**
+ * Joint probability that the electron of an exciton is in layer Le and its hole in layer Lh.
+ * @details Exact per k block of the exciton basis:
+ *   P(Le, Lh) = sum_k A_k^dagger [E_Le(k) (x) H_Lh(k)] A_k,
+ *   E_L(k)_ij = <c_i,k+Q| Pi_L |c_j,k+Q>,   H_L(k)_ij = <v_j,k| Pi_L |v_i,k>,
+ * with Pi_L the 0/1 mask of the orbitals in layer L (ExcitonTB::orbitalLayers). The hole element
+ * is transposed and has no sign, since it counts an occupation. It equals the sum over all cells
+ * of |Psi(electron on an orbital of Le, hole on an orbital of Lh)|^2. With A_k stored as the
+ * nc x nv matrix A(c, v), each term is the sum of the entries of conj(A) % (E_Le A V_Lh), where
+ * V_L = H_L^T = <v_i|Pi_L|v_j>. The coefficients are those of the Lowdin-orthogonalized orbitals
+ * held in the band stacks, so with an overlap the weights are Lowdin populations. Basis rows are
+ * read from the basis BShamiltonian assembled HBS from.
+ * @param nstates Number of states, from the lowest.
+ * @return nlayers x nlayers x nstates cube; slice n holds P(Le, Lh) of state n.
+ */
+arma::cube ResultTB::layerCharacter(int nstates){
+
+    const ExcitonTB* excitonTB = static_cast<const ExcitonTB*>(exciton);
+    if (nstates < 1 || nstates > (int)eigvec.n_cols){
+        throw std::invalid_argument("layerCharacter: nstates must be between 1 and the number of computed states.");
+    }
+    const arma::uvec orbitalLayer = excitonTB->orbitalLayers();
+    const arma::uword nlayers = excitonTB->layerZcuts().n_elem + 1;
+    const arma::imat& basis = excitonTB->assembledBasis().is_empty() ? exciton->basisStates : excitonTB->assembledBasis();
+    if (basis.n_rows != eigvec.n_rows){
+        throw std::runtime_error("layerCharacter: the exciton coefficients do not match the assembled basis.");
+    }
+
+    const arma::uword nv = exciton->valenceBands.n_elem;
+    const arma::uword nc = exciton->conductionBands.n_elem;
+    const arma::uword nk = system->nk;
+    const arma::uword npairs = nc*nv;
+
+    // Stack column of each band, and its position in the coefficient block A_k(c, v)
+    arma::uvec valenceColumns(nv), conductionColumns(nc);
+    std::map<int, arma::uword> valencePosition, conductionPosition;
+    for (arma::uword i = 0; i < nv; i++){
+        valenceColumns(i) = exciton_->bandToIndex[exciton->valenceBands(i)];
+        valencePosition[exciton->valenceBands(i)] = i;
+    }
+    for (arma::uword i = 0; i < nc; i++){
+        conductionColumns(i) = exciton_->bandToIndex[exciton->conductionBands(i)];
+        conductionPosition[exciton->conductionBands(i)] = i;
+    }
+
+    // Entry of the stacked blocks A_k(c, v), column-major, filled by each basis row {v, c, k}
+    arma::uvec slot(basis.n_rows);
+    for (arma::uword row = 0; row < basis.n_rows; row++){
+        const arma::uword k = basis(row, 2);
+        if (k >= nk){
+            throw std::runtime_error("layerCharacter: basis k index out of range.");
+        }
+        slot(row) = conductionPosition.at(basis(row, 1)) + nc*valencePosition.at(basis(row, 0)) + npairs*k;
+    }
+    if (arma::uvec(arma::unique(slot)).n_elem != slot.n_elem){
+        throw std::runtime_error("layerCharacter: an electron-hole pair appears twice in the basis.");
+    }
+
+    // Layer-projected band overlaps, shared by all states; slice L + nlayers*k
+    arma::cx_cube E(nc, nc, nlayers*nk), V(nv, nv, nlayers*nk);
+    for (arma::uword k = 0; k < nk; k++){
+        const arma::cx_mat c = exciton->eigvecKQStack.slice(k).cols(conductionColumns);
+        const arma::cx_mat v = exciton->eigvecKStack.slice(k).cols(valenceColumns);
+        for (arma::uword layer = 0; layer < nlayers; layer++){
+            const arma::uvec orbitals = arma::find(orbitalLayer == layer);
+            E.slice(layer + nlayers*k) = c.rows(orbitals).t() * c.rows(orbitals);
+            V.slice(layer + nlayers*k) = v.rows(orbitals).t() * v.rows(orbitals);
+        }
+    }
+
+    arma::cube P(nlayers, nlayers, nstates, arma::fill::zeros);
+    #pragma omp parallel for schedule(dynamic)
+    for (int n = 0; n < nstates; n++){
+        arma::cx_vec A(npairs*nk, arma::fill::zeros);
+        A(slot) = eigvec.col(n);
+        for (arma::uword k = 0; k < nk; k++){
+            const arma::cx_mat Ak = arma::reshape(A.subvec(npairs*k, npairs*(k + 1) - 1), nc, nv);
+            for (arma::uword Le = 0; Le < nlayers; Le++){
+                const arma::cx_mat EA = E.slice(Le + nlayers*k) * Ak;
+                for (arma::uword Lh = 0; Lh < nlayers; Lh++){
+                    P(Le, Lh, n) += std::real(arma::accu(arma::conj(Ak) % (EA * V.slice(Lh + nlayers*k))));
+                }
+            }
+        }
+    }
+
+    // The masks partition the orbitals and the bands are orthonormal, so sum P = |A|^2 = 1
+    const double tolerance = 1E-9;
+    for (int n = 0; n < nstates; n++){
+        const double total = arma::accu(P.slice(n));
+        if (std::abs(total - 1) > tolerance){
+            throw std::runtime_error("layerCharacter: the layer weights of state " + std::to_string(n + 1) +
+                                     " sum to " + std::to_string(total) + " instead of 1.");
+        }
+    }
+
+    return P;
+}
 
 /**
  * Method to compute the velocity of an exciton eigenstate.
@@ -314,6 +415,8 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
 
     arma::mat eigval_sp = exciton->eigvalKStack;
     arma::cx_cube eigvec_sp = localOrbitalEigenvectors();
+    // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
+    arma::vec eigval_ex = m_eigval;
 
     arma::cx_cube vme_ex = arma::zeros<arma::cx_cube>(3, norb_ex, 2);
 
@@ -322,7 +425,7 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
 
     exciton_oscillator_strength_(&nR, &norb, &norb_ex, &nv, &nc, &filling, 
              Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
-             rky.memptr(), rkz.memptr(), m_eigvec.memptr(), m_eigval.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
+             rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
              vme, vme_ex.memptr(), &convert_to_au);
 
     delete[] vme;
@@ -522,11 +625,46 @@ void ResultTB::writeAbsorptionSpectrum(){
 
     arma::mat eigval_sp = exciton->eigvalKStack;
     arma::cx_cube eigvec_sp = localOrbitalEigenvectors();
+    // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
+    arma::vec eigval_ex = m_eigval;
 
 
     skubo_w_(&nR, &norb, &norb_ex, &nv, &nc, &filling, 
              Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
-             rky.memptr(), rkz.memptr(), m_eigvec.memptr(), m_eigval.memptr(), eigval_sp.memptr(), eigvec_sp.memptr());
+             rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr());
+}
+
+/**
+ * Writes the joint layer probability P(Le, Lh) of the electron and the hole of each state.
+ * @details One block per state: its 1-based index and energy, then P with rows Le (electron)
+ * and columns Lh (hole). Layers are numbered from the lowest z up. See layerCharacter.
+ * @param nstates Number of states, from the lowest.
+ * @param textfile File to write to.
+ * @return void
+ */
+void ResultTB::writeLayerCharacter(int nstates, FILE* textfile){
+
+    const arma::cube P = layerCharacter(nstates);
+    const ExcitonTB* excitonTB = static_cast<const ExcitonTB*>(exciton);
+
+    fprintf(textfile, "# xatu_layer_character_v1\n");
+    fprintf(textfile, "# P(Le, Lh): probability of the electron in layer Le and the hole in layer Lh\n");
+    fprintf(textfile, "# rows Le, columns Lh; layers from the lowest z up; Lowdin populations if overlaps exist\n");
+    fprintf(textfile, "layers %d\n", (int)P.n_rows);
+    fprintf(textfile, "zcuts");
+    for (double z : excitonTB->layerZcuts()){
+        fprintf(textfile, " %.8f", z);
+    }
+    fprintf(textfile, "\nstates %d\n", nstates);
+    for (int n = 0; n < nstates; n++){
+        fprintf(textfile, "state %d %.10f\n", n + 1, eigval(n));
+        for (arma::uword Le = 0; Le < P.n_rows; Le++){
+            for (arma::uword Lh = 0; Lh < P.n_cols; Lh++){
+                fprintf(textfile, " %.12f", P(Le, Lh, n));
+            }
+            fprintf(textfile, "\n");
+        }
+    }
 }
 
 /**

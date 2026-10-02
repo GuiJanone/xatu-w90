@@ -45,6 +45,8 @@ class SystemTB : public System {
         arma::cx_mat overlap(arma::rowvec k) const;
         using System::solveBands;
         void solveBands(arma::rowvec&, arma::vec&, arma::cx_mat&) const;
+        // Same, with H(k) and S(k) kept only where mask is 1, e.g. to cut the coupling between layers.
+        void solveBands(const arma::rowvec& k, const arma::mat& mask, arma::vec&, arma::cx_mat&) const;
         // S(k)^-1/2. solveBands returns eigenvectors of the Lowdin-transformed Hamiltonian,
         // so multiplying by this recovers their coefficients in the original local orbital basis.
         arma::cx_mat lowdinMatrix(const arma::rowvec&) const;
@@ -62,6 +64,7 @@ class SystemTB : public System {
     
     private:
         void orthogonalize_hamiltonian(const arma::rowvec&, arma::cx_mat&) const;
+        arma::cx_mat inverseSquareRoot(const arma::cx_mat& s, const arma::rowvec& k) const;
 };
 
 }

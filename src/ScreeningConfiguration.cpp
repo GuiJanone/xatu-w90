@@ -37,6 +37,13 @@ void ScreeningConfiguration::parseContent(){
     if (contents.empty()){
         throw std::logic_error("File contents must be extracted first");
     }
+    auto parseSwitch = [this](const std::string& arg, std::string line){
+        const std::string word = parseWord(line);
+        if (word != "true" && word != "false"){
+            throw std::invalid_argument("'" + arg + "' must be 'true' or 'false'.");
+        }
+        return word == "true";
+    };
     for(const auto& arg : foundArguments){
         auto content = contents[arg];
 
@@ -85,6 +92,12 @@ void ScreeningConfiguration::parseContent(){
         }
         else if(arg == "gcutoff"){
             screeningInfo.Gcutoff = parseScalar<double>(content[0]);
+        }
+        else if(arg == "decouple.hoppings"){
+            screeningInfo.decoupleHoppings = parseSwitch(arg, content[0]);
+        }
+        else if(arg == "decouple.localfields"){
+            screeningInfo.decoupleLocalFields = parseSwitch(arg, content[0]);
         }
         else if(arg == "zdecomposition.states"){
             std::vector<arma::s64> states = parseLine<arma::s64>(content[0]);
@@ -163,6 +176,9 @@ void ScreeningConfiguration::checkContentCoherence(){
     }
     if(zdecomposition && screeningInfo.function != "exciton"){
         throw std::invalid_argument("'zdecomposition.states' requires function = exciton.");
+    }
+    if((screeningInfo.decoupleHoppings || screeningInfo.decoupleLocalFields) && screeningInfo.screeningMode != "q2d_atomic"){
+        throw std::invalid_argument("'decouple.hoppings' and 'decouple.localfields' require screening.mode = q2d_atomic.");
     }
 };
 

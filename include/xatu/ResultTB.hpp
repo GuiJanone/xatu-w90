@@ -46,12 +46,14 @@ class ResultTB : public Result<SystemTB> {
         arma::mat velocity(int);
         arma::cx_vec velocitySingleParticle(int, int, int, std::string);
         arma::cx_mat excitonOscillatorStrength();
+        arma::cube layerCharacter(int nstates);
         double realSpaceWavefunction(const arma::cx_vec&, int, int,
                                      const arma::rowvec&, const arma::rowvec&);
 
         // Output and plotting
         void writeRealspaceAmplitude(const arma::cx_vec&, int, const arma::rowvec&, FILE*, int ncells = 3);
         void writeAbsorptionSpectrum();        
+        void writeLayerCharacter(int nstates, FILE*);
         
     private:
         arma::cx_vec addExponential(arma::cx_vec&, const arma::rowvec&);

@@ -186,12 +186,13 @@ def averaged_inverse(R, q, G, heights, area, lo, hi, measure=1.0):
     return np.eye(ng) + measure ** 2 * J @ R @ T
 
 
-def smeared_inverse(P, q, G, z, area, lo, hi, sigma):
-    """Averaged response with each plane smeared into a Gaussian of width sigma.
+def smeared_response(P, q, G, z, area, sigma):
+    """Density response with each plane smeared into a Gaussian of width sigma.
 
     P_ab still fixes how much charge each plane responds with; the Gaussians only
-    spread it in z. The Dyson equation is solved on the grid, rho = P (phi + V rho),
-    with every z integral a sum times the grid step.
+    spread it in z. The Dyson equation is solved on a z grid, rho = P (phi + V rho),
+    with every z integral a sum times the grid step. Returns the grid, the response
+    R on it, and the step, which is the integration weight of one grid point.
     """
     step = sigma / POINTS_PER_SIGMA
     reach = GAUSSIAN_REACH * sigma
@@ -205,6 +206,12 @@ def smeared_inverse(P, q, G, z, area, lo, hi, sigma):
     P_grid = spread @ P @ spread.T
     V_grid = coulomb_blocks(q, G, area, grid, grid)
     R_grid = np.linalg.solve(np.eye(len(P_grid)) - step ** 2 * P_grid @ V_grid, P_grid)
+    return grid, R_grid, step
+
+
+def smeared_inverse(P, q, G, z, area, lo, hi, sigma):
+    """Averaged response M of the Gaussian-smeared planes; see smeared_response."""
+    grid, R_grid, step = smeared_response(P, q, G, z, area, sigma)
     return averaged_inverse(R_grid, q, G, grid, area, lo, hi, measure=step)
 
 

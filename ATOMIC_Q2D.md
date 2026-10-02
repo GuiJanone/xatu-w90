@@ -253,6 +253,41 @@ missing and miscounted states, truncated matrices, duplicate rows, out-of-range
 indices, non-finite values and the version policy, and can be pointed at a real
 output file to mutate it.
 
+## Layers: exciton character and isolated-layer approximations
+
+`# layer.zcuts` in the exciton file divides the structure into layers by height;
+each atom belongs to the layer of its motif z and its orbitals follow it. Layers
+are numbered from the lowest z up. A cut through an atom, or an empty layer, is an
+error. Two features use it, both opt-in and off by default:
+
+- `xatu -l` writes `<label>.layers`, the joint probability `P(Le, Lh)` of the
+  electron in layer `Le` and the hole in layer `Lh` for each of the `-n` states
+  (`ResultTB::layerCharacter`). Per k block of the basis that `BShamiltonian`
+  assembled, `P(Le, Lh) = sum_k A_k^dagger [E_Le(k) (x) H_Lh(k)] A_k`, with
+  `E_L(k)_ij = <c_i,k+Q|Pi_L|c_j,k+Q>` and the transposed hole element
+  `H_L(k)_ij = <v_j,k|Pi_L|v_i,k>`. It is contracted block by block, never as a
+  dense BSE-sized operator, and must sum to 1 for every state or the run stops.
+  It uses the band eigenvectors of the BSE, which is why it cannot be recomputed
+  from `.states`. With overlaps, the weights are Lowdin populations.
+- Two q2d_atomic screening keys remove, one at a time, the approximations of
+  screening built from isolated layers. `decouple.hoppings true` computes `P`
+  from bands with every interlayer element of `H(k)` and `S(k)` set to zero
+  (`SystemTB::solveBands` with a mask, used only on the screening paths).
+  `decouple.localfields true` zeroes `P[G a, G' b]` for `G != G'` when `a` and `b`
+  are in different layers, after `computeAtomicPolarizability` and before the
+  solve. The BSE bands are untouched. With decoupled identical layers every band
+  is twofold degenerate, so a band window ending inside a pair is rejected.
+
+Post-processing scripts:
+
+- `plot/screened_interaction_z.py` plots `Wbar(z) = (W - v)(z, z_s)` from a
+  `*_q2d_atomic.dat`, for a point source on one plane or the valence band maximum
+  of a `tb.dat`, with `screened_interaction()` of `test/check_atomic_screening.py`.
+- `plot/layer_spectrum.py` combines `<label>.layers` with the `*_ex_osc.dat` of `-a`
+  into an absorption spectrum coloured by intralayer weight.
+
+`test/layers.cpp` checks all of this on a toy hBN bilayer (see `test/README.md`).
+
 ## Running and testing
 
 Build from a clean directory when changing the ExcitonTB class layout: the

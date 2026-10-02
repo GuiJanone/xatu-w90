@@ -70,12 +70,22 @@ AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q) {
         arma::vec ev;
         arma::cx_mat U;
         arma::rowvec kq=kpoints_aux_.row(ik)+q;
-        system_->solveBands(kq,ev,U);
+        solveScreeningBands(kq,ev,U);
         U=fixGlobalPhase(U);
         eigvalkqStack_.col(ik)=ev;
         eigveckqStack_.slice(ik)=U;
     }
-    return solveAtomicScreening(computeAtomicPolarizability(q),B);
+    checkDecoupledWindow(eigvalkqStack_);
+    arma::cx_mat P=computeAtomicPolarizability(q);
+    if (decoupleLocalFields_) {
+        // Keep the interlayer response only between equal in-plane Fourier components
+        const arma::uvec planeLayer=layerIndices(atomicPlaneZ_,layerZcuts_);
+        const arma::uword n=atomicPlaneZ_.n_elem;
+        for (arma::uword i=0; i<P.n_rows; ++i)
+            for (arma::uword j=0; j<P.n_cols; ++j)
+                if (i/n!=j/n && planeLayer(i%n)!=planeLayer(j%n)) P(i,j)=0;
+    }
+    return solveAtomicScreening(P,B);
 }
 
 void ExcitonTB::computeAtomicScreening(const arma::mat& qPoints) {

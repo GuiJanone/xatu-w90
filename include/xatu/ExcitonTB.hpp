@@ -133,6 +133,13 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Optional z-plane-pair diagnostic: zero-based exciton indices to decompose.
         // Empty means disabled and nothing extra is computed.
         arma::uvec zDecompositionStates_;
+        // Heights of the planes separating the layers (exciton key layer.zcuts); empty if unset.
+        arma::vec layerZcuts_;
+        // Optional q2d_atomic approximations of the screening (decouple.hoppings and
+        // decouple.localfields). sameLayerOrbitals_ is 1 between orbitals of the same layer.
+        bool decoupleHoppings_ = false;
+        bool decoupleLocalFields_ = false;
+        arma::mat sameLayerOrbitals_;
         AtomicZDecomposition zDecomposition_;
         uint ncell_aux_ = 10; // Number of unit cells used to compute the dielectric function
         uint nk_aux_ = ncell_aux_*ncell_aux_; // Number of k points used to compute the dielectric function
@@ -328,6 +335,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr, arma::cx_mat* bareResolved = nullptr, std::complex<double>* bareTerm = nullptr);
         void buildAuxiliaryMesh();
         void ensureAuxiliaryKStates();
+        // Bands entering the screening polarizability; see decouple.hoppings.
+        void solveScreeningBands(arma::rowvec&, arma::vec&, arma::cx_mat&) const;
+        void checkDecoupledWindow(const arma::mat& energies) const;
         void diagonalizeAuxiliaryMesh();
         void invalidateScreeningCaches();
         arma::mat readQPointsFile(std::string) const;
@@ -347,6 +357,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Basis rows the current HBS was assembled from; empty before a successful BShamiltonian.
         const arma::imat& assembledBasis() const { return assembledBasis_; }
         const AtomicZDecomposition& atomicZDecomposition() const { return zDecomposition_; }
+        // Layer assignment from layer.zcuts: each atom by its motif height, each orbital by its atom.
+        const arma::vec& layerZcuts() const { return layerZcuts_; }
+        arma::uvec orbitalLayers() const;
         void writeAtomicZDecomposition(const std::string& filename) const;
         void initializeHamiltonian();
         void initializeScreeningAttributes(const ScreeningConfiguration&);
