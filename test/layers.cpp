@@ -32,12 +32,12 @@ static std::unique_ptr<xatu::SystemConfiguration> bilayer(double tPerp, double b
     return model;
 }
 
-static std::unique_ptr<xatu::ExcitonConfiguration> excitonConfig(const arma::rowvec& Q, const arma::vec& zcuts) {
+static std::unique_ptr<xatu::ExcitonConfiguration> excitonConfig(const arma::rowvec& Q, const arma::uvec& splits) {
     std::unique_ptr<xatu::ExcitonConfiguration> e(new xatu::ExcitonConfiguration("examples/excitonconfig/hBN_spinless.txt"));
     e->excitonInfo.ncell = ncell;
     e->excitonInfo.nbands = 2;
     e->excitonInfo.Q = Q;
-    e->excitonInfo.layerZcuts = zcuts;
+    e->excitonInfo.layerSplits = splits;
     return e;
 }
 
@@ -54,7 +54,7 @@ static std::unique_ptr<xatu::ResultTB> solve(xatu::ExcitonTB& x, const arma::ima
 // rows and the definition, with no reshaping and no transposed hole matrix.
 static arma::mat bruteForce(const xatu::ExcitonTB& x, const arma::imat& basis, const arma::cx_vec& A) {
     const arma::uvec layer = x.orbitalLayers();
-    const arma::uword nlayers = x.layerZcuts().n_elem + 1;
+    const arma::uword nlayers = x.layerSplits().n_elem + 1;
     arma::mat P(nlayers, nlayers, arma::fill::zeros);
     for (arma::uword k = 0; k < x.system->nk; k++) {
         arma::cx_mat psi(x.system->basisdim, x.system->basisdim, arma::fill::zeros);
@@ -77,7 +77,7 @@ static arma::mat bruteForce(const xatu::ExcitonTB& x, const arma::imat& basis, c
 // operators on the default basis with the layer mask in place of the spin vector.
 static arma::mat marginals(const xatu::ExcitonTB& x, const arma::cx_vec& A) {
     const arma::uvec layer = x.orbitalLayers();
-    const arma::uword nlayers = x.layerZcuts().n_elem + 1;
+    const arma::uword nlayers = x.layerSplits().n_elem + 1;
     const arma::uword nv = x.valenceBands.n_elem, nc = x.conductionBands.n_elem, npairs = nv*nc;
     arma::mat result(2, nlayers);
     for (arma::uword L = 0; L < nlayers; L++) {
@@ -112,8 +112,8 @@ static arma::mat marginals(const xatu::ExcitonTB& x, const arma::cx_vec& A) {
 // The existing -r route: |Psi|^2 from realSpaceWavefunction, summed over every electron cell of
 // the k-mesh supercell and over all electron and hole atoms, then normalized.
 static arma::mat realSpace(xatu::ResultTB& result, const xatu::ExcitonTB& x, int state) {
-    const arma::uvec atomLayer = xatu::layerIndices(x.system->motif.col(2), x.layerZcuts());
-    const arma::uword nlayers = x.layerZcuts().n_elem + 1;
+    const arma::uvec atomLayer = xatu::layerIndices(x.system->motif.col(2), x.layerSplits());
+    const arma::uword nlayers = x.layerSplits().n_elem + 1;
     const arma::rowvec origin(3, arma::fill::zeros);
     const arma::cx_vec A = result.eigvec.col(state);
     arma::mat P(nlayers, nlayers, arma::fill::zeros);
@@ -145,7 +145,7 @@ static std::vector<std::pair<arma::uword, arma::uword>> multiplets(const arma::v
 
 static void asymmetric(const arma::rowvec& Q) {
     const auto model = bilayer(0.4, 0.3);
-    xatu::ExcitonTB x(*model, *excitonConfig(Q, {0.0}));
+    xatu::ExcitonTB x(*model, *excitonConfig(Q, {1}));
     auto result = solve(x);
     const int nstates = x.excitonbasisdim;
     const arma::cube P = result->layerCharacter(nstates);
@@ -179,7 +179,7 @@ static void asymmetric(const arma::rowvec& Q) {
 // A permuted assembly basis must be followed: compare with the brute force on the same rows.
 static void reorderedBasis() {
     const auto model = bilayer(0.4, 0.3);
-    xatu::ExcitonTB x(*model, *excitonConfig({0.05, 0.02, 0}, {0.0}));
+    xatu::ExcitonTB x(*model, *excitonConfig({0.05, 0.02, 0}, {1}));
     x.brillouinZoneMesh(ncell);
     x.initializeHamiltonian();
     arma::imat permuted = x.basisStates;
@@ -201,7 +201,7 @@ static void reorderedBasis() {
 // Mirror z -> -z swaps the layers: P(1,1) = P(2,2) and P(1,2) = P(2,1) per degenerate multiplet.
 static void mirror(const arma::rowvec& Q) {
     const auto model = bilayer(0.4, 0.0);
-    xatu::ExcitonTB x(*model, *excitonConfig(Q, {0.0}));
+    xatu::ExcitonTB x(*model, *excitonConfig(Q, {1}));
     auto result = solve(x);
     const int nstates = x.excitonbasisdim;
     const arma::cube P = result->layerCharacter(nstates);
@@ -220,7 +220,7 @@ static void mirror(const arma::rowvec& Q) {
 // Same toy in the reciprocal-space q2d_atomic BSE, with seven G vectors so that local fields exist.
 static std::unique_ptr<xatu::ExcitonTB> atomicBSE(const xatu::SystemConfiguration& model, bool hoppings,
                                                   bool localFields, int valence = 2) {
-    auto e = excitonConfig({0, 0, 0}, {0.0});
+    auto e = excitonConfig({0, 0, 0}, {1});
     e->excitonInfo.ncell = 3;
     e->excitonInfo.mode = "reciprocalspace";
     e->excitonInfo.potential = "rpa";
@@ -247,7 +247,7 @@ static arma::cx_mat polarizability(xatu::ExcitonTB& x) {
 
 // Entries of P between different layers, and those of them with G != G'
 static arma::umat interlayer(const xatu::ExcitonTB& x, bool differentG) {
-    const arma::uvec planeLayer = xatu::layerIndices(x.atomicPlanePositions(), x.layerZcuts());
+    const arma::uvec planeLayer = xatu::layerIndices(x.atomicPlanePositions(), x.layerSplits());
     const arma::uword n = planeLayer.n_elem, dim = n*x.atomicScreeningResults()[0].P.n_rows/n;
     arma::umat mask(dim, dim, arma::fill::zeros);
     for (arma::uword i = 0; i < dim; i++) {
@@ -319,8 +319,8 @@ static void decoupling() {
     require(split, "a screening window splitting a degenerate pair must be rejected");
 
     // Configuration errors
-    auto rejected = [&](const std::string& mode, const arma::vec& zcuts) {
-        auto e = excitonConfig({0, 0, 0}, zcuts);
+    auto rejected = [&](const std::string& mode, const arma::uvec& splits) {
+        auto e = excitonConfig({0, 0, 0}, splits);
         xatu::ScreeningConfiguration s("examples/screeningconfig/hBN_q2d_atomic_screening.txt");
         s.screeningInfo.screeningMode = mode;
         s.screeningInfo.decoupleHoppings = true;
@@ -328,22 +328,42 @@ static void decoupling() {
         catch (const std::invalid_argument&) { return true; }
         return false;
     };
-    require(rejected("q2d_atomic", arma::vec()), "decoupling without layer.zcuts must be rejected");
+    require(rejected("q2d_atomic", arma::uvec()), "decoupling without layer.split must be rejected");
     std::cout << "PASS decoupling" << std::endl;
 }
 
-static void invalidCuts() {
+static void invalidSplits() {
     const auto model = bilayer(0.4, 0.3);
-    auto rejects = [&](const arma::vec& zcuts) {
-        xatu::ExcitonTB x(*model, *excitonConfig({0, 0, 0}, zcuts));
+    auto rejects = [&](const arma::uvec& splits) {
+        xatu::ExcitonTB x(*model, *excitonConfig({0, 0, 0}, splits));
         try { x.orbitalLayers(); }
         catch (const std::invalid_argument&) { return true; }
         return false;
     };
-    require(rejects(arma::vec()), "missing layer.zcuts must be rejected");
-    require(rejects(arma::vec{1.65}), "a cut through an atom must be rejected");
-    require(rejects(arma::vec{2.0}), "an empty layer must be rejected");
-    std::cout << "invalid cuts rejected" << std::endl;
+    // Two planes, so the only valid split is after plane 1
+    require(rejects(arma::uvec()), "missing layer.split must be rejected");
+    require(rejects(arma::uvec{0}), "plane index 0 must be rejected");
+    require(rejects(arma::uvec{2}), "a split after the top plane must be rejected");
+    require(rejects(arma::uvec{1, 1}), "repeated splits must be rejected");
+    std::cout << "invalid splits rejected" << std::endl;
+
+    // Heights convert to the same plane indices; ambiguous heights are rejected
+    auto fromHeights = [&](const arma::vec& zcuts) {
+        auto e = excitonConfig({0, 0, 0}, {});
+        e->excitonInfo.layerZcuts = zcuts;
+        xatu::ExcitonTB x(*model, *e);
+        return x.layerSplits();
+    };
+    auto heightRejected = [&](const arma::vec& zcuts) {
+        try { fromHeights(zcuts); }
+        catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    require(fromHeights({0.3}).n_elem == 1 && fromHeights({0.3})(0) == 1, "a height in the gap must give split 1");
+    require(heightRejected({1.65}), "a height on a plane must be rejected");
+    require(heightRejected({2.0}) && heightRejected({-2.0}), "a height outside the planes must be rejected");
+    require(heightRejected({-0.5, 0.5}), "two heights in the same gap must be rejected");
+    std::cout << "layer.zcuts converted and invalid heights rejected" << std::endl;
 }
 
 int main() {
@@ -353,7 +373,7 @@ int main() {
         reorderedBasis();
         mirror({0, 0, 0});
         mirror({0.05, 0.02, 0});
-        invalidCuts();
+        invalidSplits();
         std::cout << "PASS layer character" << std::endl;
         decoupling();
         return 0;

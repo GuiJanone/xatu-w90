@@ -196,23 +196,58 @@ double regularizedHead(double V0, double epsilon){
 }
 
 /**
- * Layer of each height, for layers separated by the planes z = zcuts.
- * @details Layer 0 lies below the first cut, layer i between cuts i-1 and i. A height on a
- * cut belongs to neither side and is rejected.
+ * Layer of each height, for layers made of consecutive atomic planes.
+ * @details The planes are the distinct values of z, numbered from 1 at the lowest; only exactly
+ * equal heights are merged, as in the q2d_atomic screening. A new layer starts after each plane
+ * listed in splits: layer 0 holds planes 1 to splits(0), and so on up to the last layer, which
+ * holds the planes above the last split. Every layer therefore holds at least one plane.
  * @param z Heights, e.g. the motif z column.
- * @param zcuts Strictly increasing cut heights, in the units of z.
+ * @param splits Strictly increasing plane indices, between 1 and the number of planes - 1.
  * @return Zero-based layer index of each height.
  */
-arma::uvec layerIndices(const arma::vec& z, const arma::vec& zcuts){
-    const double tolerance = 1E-6;
+arma::uvec layerIndices(const arma::vec& z, const arma::uvec& splits){
+    const arma::vec planes = arma::unique(z);
+    for (arma::uword i = 0; i < splits.n_elem; i++){
+        if (splits(i) < 1 || splits(i) >= planes.n_elem || (i > 0 && splits(i) <= splits(i - 1))){
+            throw std::invalid_argument("layer.split: plane indices must increase strictly and lie between 1 and " +
+                                        std::to_string(planes.n_elem - 1) + ", one less than the number of planes.");
+        }
+    }
     arma::uvec layer(z.n_elem);
     for (arma::uword i = 0; i < z.n_elem; i++){
-        if (arma::any(arma::abs(zcuts - z(i)) < tolerance)){
-            throw std::invalid_argument("layerIndices: height " + std::to_string(z(i)) + " lies on a layer cut.");
-        }
-        layer(i) = arma::accu(zcuts < z(i));
+        const arma::uword plane = arma::as_scalar(arma::find(planes == z(i), 1)) + 1;
+        layer(i) = arma::accu(splits < plane);
     }
     return layer;
+}
+
+/**
+ * Converts layer boundaries given as heights into the plane indices used by layerIndices.
+ * @details A cut at height zc starts a new layer after the planes below it, so its index is the
+ * number of distinct heights below zc. A cut on a plane, outside the planes, or in the same gap
+ * as another cut would leave the layer assignment ambiguous or a layer empty, and is rejected.
+ * @param z Heights, e.g. the motif z column.
+ * @param zcuts Strictly increasing cut heights, in the units of z.
+ * @return Plane index of each cut, counted from 1 at the lowest plane.
+ */
+arma::uvec splitsFromHeights(const arma::vec& z, const arma::vec& zcuts){
+    const double tolerance = 1E-6;
+    const arma::vec planes = arma::unique(z);
+    arma::uvec splits(zcuts.n_elem);
+    for (arma::uword i = 0; i < zcuts.n_elem; i++){
+        const std::string cut = "layer.zcuts: the cut at z = " + std::to_string(zcuts(i));
+        if (arma::any(arma::abs(planes - zcuts(i)) < tolerance)){
+            throw std::invalid_argument(cut + " lies on an atomic plane; put it between two planes.");
+        }
+        splits(i) = arma::accu(planes < zcuts(i));
+        if (splits(i) == 0 || splits(i) == planes.n_elem){
+            throw std::invalid_argument(cut + " is not between the lowest and the highest atomic plane.");
+        }
+        if (i > 0 && splits(i) == splits(i - 1)){
+            throw std::invalid_argument(cut + " is in the same gap between planes as the previous cut.");
+        }
+    }
+    return splits;
 }
 
 }

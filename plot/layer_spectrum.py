@@ -50,7 +50,7 @@ def read_layers(path):
 
     expect("layers")
     nlayers = int(next(tokens))
-    expect("zcuts")
+    expect("split")
     for _ in range(nlayers - 1):
         next(tokens)
     expect("states")

@@ -59,7 +59,7 @@ class ScreeningConfiguration : public ConfigurationBase{
         // empty means the diagnostic is disabled and nothing extra is computed.
         arma::ivec zdecomposition_states = {};
         // Optional q2d_atomic approximations, to compare with screening built from isolated
-        // layers. Both need 'layer.zcuts' in the exciton file and leave the BSE bands untouched.
+        // layers. Both need 'layer.split' or 'layer.zcuts' in the exciton file and leave the BSE bands untouched.
         // decouple.hoppings: polarizability from bands with every interlayer element of H(k)
         // and S(k) set to zero.
         bool decoupleHoppings = false;

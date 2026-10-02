@@ -133,8 +133,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Optional z-plane-pair diagnostic: zero-based exciton indices to decompose.
         // Empty means disabled and nothing extra is computed.
         arma::uvec zDecompositionStates_;
-        // Heights of the planes separating the layers (exciton key layer.zcuts); empty if unset.
-        arma::vec layerZcuts_;
+        // Plane indices after which a new layer starts, from the exciton key layer.split, or
+        // converted from layer.zcuts; empty if neither is set.
+        arma::uvec layerSplits_;
         // Optional q2d_atomic approximations of the screening (decouple.hoppings and
         // decouple.localfields). sameLayerOrbitals_ is 1 between orbitals of the same layer.
         bool decoupleHoppings_ = false;
@@ -357,9 +358,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Basis rows the current HBS was assembled from; empty before a successful BShamiltonian.
         const arma::imat& assembledBasis() const { return assembledBasis_; }
         const AtomicZDecomposition& atomicZDecomposition() const { return zDecomposition_; }
-        // Layer assignment from layer.zcuts: each atom by its motif height, each orbital by its atom.
-        const arma::vec& layerZcuts() const { return layerZcuts_; }
+        // Layer assignment from layer.split or layer.zcuts: each atom by its plane, each orbital by its atom.
+        const arma::uvec& layerSplits() const { return layerSplits_; }
         arma::uvec orbitalLayers() const;
+        void printLayers() const;
         void writeAtomicZDecomposition(const std::string& filename) const;
         void initializeHamiltonian();
         void initializeScreeningAttributes(const ScreeningConfiguration&);

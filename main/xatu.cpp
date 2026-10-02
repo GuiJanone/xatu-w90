@@ -24,7 +24,7 @@ int main(int argc, char* argv[]){
     TCLAP::ValueArg<int>    statesArg("n", "states", "Specify number of exciton states to show.", false, 8, "No. states", cmd);
     TCLAP::ValueArg<int>    precisionArg("p", "precision", "Desired energy precision. Used to compute degeneracies.", false, 6, "No. decimals", cmd);
     TCLAP::SwitchArg        spinArg("s", "spin", "Compute exciton spin and write it to file.", cmd, false);
-    TCLAP::SwitchArg        layersArg("l", "layers", "Compute the joint electron-hole layer probabilities and write them to file. Needs layer.zcuts in the exciton file.", cmd, false);
+    TCLAP::SwitchArg        layersArg("l", "layers", "Compute the joint electron-hole layer probabilities and write them to file. Needs layer.split or layer.zcuts in the exciton file.", cmd, false);
     TCLAP::ValueArg<int>    dftArg("d", "dft", "Indicates that the system file is a .outp CRYSTAL file.", false, -1, "No. Fock matrices", cmd);
     TCLAP::ValueArg<int>    w90Arg("w", "w90", "Indicates that the system file is a tb.dat Wannier90 file.", false, -1, "No. electrons  ", cmd);
     TCLAP::SwitchArg        absorptionArg("a", "absorption", "Computes the absorption spectrum.", cmd, false);
@@ -137,9 +137,9 @@ int main(int argc, char* argv[]){
 
     bulkExciton.verifypotential();
 
-    // Check the layer assignment now rather than after the BSE is solved
-    if (layersArg.isSet()){
-        bulkExciton.orbitalLayers();
+    // Show and check the layer assignment now rather than after the BSE is solved
+    if (layersArg.isSet() || !bulkExciton.layerSplits().is_empty()){
+        bulkExciton.printLayers();
     }
 
     cout << std::left << std::setw(30) << "System configuration file: " << std::setw(10) << systemfile << endl;

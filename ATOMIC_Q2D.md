@@ -255,10 +255,14 @@ output file to mutate it.
 
 ## Layers: exciton character and isolated-layer approximations
 
-`# layer.zcuts` in the exciton file divides the structure into layers by height;
-each atom belongs to the layer of its motif z and its orbitals follow it. Layers
-are numbered from the lowest z up. A cut through an atom, or an empty layer, is an
-error. Two features use it, both opt-in and off by default:
+`# layer.split` in the exciton file groups the atomic planes into layers. The planes
+are the distinct motif heights (exactly equal heights merged, as in the screening),
+numbered from 1 at the lowest z; each value is a plane after which a new layer
+starts, so `3` splits a six-plane bilayer into planes 1-3 and 4-6. `# layer.zcuts`
+gives the same boundaries as heights between planes instead, converted to indices
+(`splitsFromHeights`); a height on a plane is rejected. Each orbital
+belongs to the layer of its atom, and xatu prints the plane table. Two features
+use it, both opt-in and off by default:
 
 - `xatu -l` writes `<label>.layers`, the joint probability `P(Le, Lh)` of the
   electron in layer `Le` and the hole in layer `Lh` for each of the `-n` states

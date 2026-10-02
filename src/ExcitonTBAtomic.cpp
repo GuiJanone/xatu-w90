@@ -79,7 +79,7 @@ AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q) {
     arma::cx_mat P=computeAtomicPolarizability(q);
     if (decoupleLocalFields_) {
         // Keep the interlayer response only between equal in-plane Fourier components
-        const arma::uvec planeLayer=layerIndices(atomicPlaneZ_,layerZcuts_);
+        const arma::uvec planeLayer=layerIndices(atomicPlaneZ_,layerSplits_);
         const arma::uword n=atomicPlaneZ_.n_elem;
         for (arma::uword i=0; i<P.n_rows; ++i)
             for (arma::uword j=0; j<P.n_cols; ++j)

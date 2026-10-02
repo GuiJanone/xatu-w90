@@ -117,7 +117,7 @@ arma::cube ResultTB::layerCharacter(int nstates){
         throw std::invalid_argument("layerCharacter: nstates must be between 1 and the number of computed states.");
     }
     const arma::uvec orbitalLayer = excitonTB->orbitalLayers();
-    const arma::uword nlayers = excitonTB->layerZcuts().n_elem + 1;
+    const arma::uword nlayers = excitonTB->layerSplits().n_elem + 1;
     const arma::imat& basis = excitonTB->assembledBasis().is_empty() ? exciton->basisStates : excitonTB->assembledBasis();
     if (basis.n_rows != eigvec.n_rows){
         throw std::runtime_error("layerCharacter: the exciton coefficients do not match the assembled basis.");
@@ -649,11 +649,11 @@ void ResultTB::writeLayerCharacter(int nstates, FILE* textfile){
 
     fprintf(textfile, "# xatu_layer_character_v1\n");
     fprintf(textfile, "# P(Le, Lh): probability of the electron in layer Le and the hole in layer Lh\n");
-    fprintf(textfile, "# rows Le, columns Lh; layers from the lowest z up; Lowdin populations if overlaps exist\n");
+    fprintf(textfile, "# rows Le, columns Lh; layers from the lowest z up, split after the listed planes; Lowdin populations if overlaps exist\n");
     fprintf(textfile, "layers %d\n", (int)P.n_rows);
-    fprintf(textfile, "zcuts");
-    for (double z : excitonTB->layerZcuts()){
-        fprintf(textfile, " %.8f", z);
+    fprintf(textfile, "split");
+    for (arma::uword plane : excitonTB->layerSplits()){
+        fprintf(textfile, " %d", (int)plane);
     }
     fprintf(textfile, "\nstates %d\n", nstates);
     for (int n = 0; n < nstates; n++){

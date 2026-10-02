@@ -111,6 +111,15 @@ void ExcitonConfiguration::parseContent(){
         else if(arg == "percentage"){
             excitonInfo.percentage = parseScalar<double>(content[0]);
         }
+        else if(arg == "layer.split"){
+            std::vector<arma::s64> splits = parseLine<arma::s64>(content[0]);
+            for (arma::s64 plane : splits){
+                if (plane < 1){
+                    throw std::invalid_argument("'layer.split' takes plane indices counted from 1.");
+                }
+            }
+            excitonInfo.layerSplits = arma::conv_to<arma::uvec>::from(arma::ivec(splits));
+        }
         else if(arg == "layer.zcuts"){
             std::vector<double> zcuts = parseLine<double>(content[0]);
             excitonInfo.layerZcuts = arma::vec(zcuts);
@@ -137,6 +146,13 @@ void ExcitonConfiguration::checkContentCoherence(){
     };
     if(excitonInfo.eps.empty()){
         throw std::logic_error("'dielectric' must be specified");
+    };
+    if(excitonInfo.layerSplits.n_elem > 1 &&
+       arma::any(excitonInfo.layerSplits.tail(excitonInfo.layerSplits.n_elem - 1) <= excitonInfo.layerSplits.head(excitonInfo.layerSplits.n_elem - 1))){
+        throw std::invalid_argument("'layer.split' plane indices must be strictly increasing.");
+    };
+    if(!excitonInfo.layerSplits.is_empty() && !excitonInfo.layerZcuts.is_empty()){
+        throw std::invalid_argument("Give either 'layer.split' or 'layer.zcuts', not both.");
     };
     if(!excitonInfo.layerZcuts.is_finite() ||
        (excitonInfo.layerZcuts.n_elem > 1 && arma::any(arma::diff(excitonInfo.layerZcuts) <= 0))){

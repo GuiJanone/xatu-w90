@@ -130,7 +130,9 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     this->exchangePotential_ = cfg.excitonInfo.exchangePotential;
 
     this->percentage_ = percentage;
-    this->layerZcuts_ = cfg.excitonInfo.layerZcuts;
+    this->layerSplits_ = cfg.excitonInfo.layerZcuts.is_empty()
+                         ? cfg.excitonInfo.layerSplits
+                         : splitsFromHeights(system->motif.col(2), cfg.excitonInfo.layerZcuts);
     invalidateScreeningCaches();
 
     if (cfg.excitonInfo.Gcutoff_found){
@@ -152,21 +154,16 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
 }
 
 /**
- * Layer of every orbital of the basis, from the layer.zcuts of the exciton file.
- * @details Each atom is assigned by its motif height, and its orbitals inherit that layer.
- * Every layer must hold at least one atom.
+ * Layer of every orbital of the basis, from the layer.split of the exciton file.
+ * @details Each atom is assigned by its atomic plane (see layerIndices), and its orbitals
+ * inherit that layer.
  * @return Zero-based layer index of each of the basisdim orbitals.
  */
 arma::uvec ExcitonTB::orbitalLayers() const {
-    if (layerZcuts_.is_empty()){
-        throw std::invalid_argument("Layer assignment requires 'layer.zcuts' in the exciton file.");
+    if (layerSplits_.is_empty()){
+        throw std::invalid_argument("Layer assignment requires 'layer.split' or 'layer.zcuts' in the exciton file.");
     }
-    const arma::uvec atomLayer = layerIndices(system_->motif.col(2), layerZcuts_);
-    for (arma::uword layer = 0; layer <= layerZcuts_.n_elem; layer++){
-        if (!arma::any(atomLayer == layer)){
-            throw std::invalid_argument("layer.zcuts: layer " + std::to_string(layer + 1) + " contains no atom.");
-        }
-    }
+    const arma::uvec atomLayer = layerIndices(system_->motif.col(2), layerSplits_);
 
     arma::uvec orbitalLayer(system_->basisdim);
     arma::uword orbital = 0;
@@ -176,6 +173,28 @@ arma::uvec ExcitonTB::orbitalLayers() const {
         orbital += norbitals;
     }
     return orbitalLayer;
+}
+
+/**
+ * Prints every atomic plane, from the lowest, with its height, number of atoms and layer, so
+ * that the layer assignment from layer.split or layer.zcuts can be checked.
+ */
+void ExcitonTB::printLayers() const {
+    orbitalLayers();
+    const arma::vec z = system_->motif.col(2);
+    const arma::vec planes = arma::unique(z);
+    const arma::uvec planeLayer = layerIndices(planes, layerSplits_);
+    std::cout << "Layers (planes counted from the lowest z, new layer after planes";
+    for (arma::uword plane : layerSplits_){
+        std::cout << " " << plane;
+    }
+    std::cout << "):" << std::endl;
+    std::cout << "  plane          z    atoms  layer" << std::endl;
+    for (arma::uword p = 0; p < planes.n_elem; p++){
+        const arma::uword atoms = arma::accu(z == planes(p));
+        std::printf("  %5d %12.6f %6d %6d\n", (int)p + 1, planes(p), (int)atoms, (int)planeLayer(p) + 1);
+    }
+    std::fflush(stdout);
 }
 
 /*

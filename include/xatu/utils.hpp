@@ -35,7 +35,8 @@ bool checkIfTriangular(const arma::cx_mat&);
 double regularizedHead(double V0, double epsilon);
 
 /* Layers */
-arma::uvec layerIndices(const arma::vec& z, const arma::vec& zcuts);
+arma::uvec layerIndices(const arma::vec& z, const arma::uvec& splits);
+arma::uvec splitsFromHeights(const arma::vec& z, const arma::vec& zcuts);
 
 /**
  * Progress report for a long loop: the task on one line, then, once the loop has run for
