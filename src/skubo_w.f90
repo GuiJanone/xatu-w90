@@ -509,12 +509,9 @@ do iR=1,nR
     Rx=Rvec(iR,1)
     Ry=Rvec(iR,2)
 
-    ! Check if the z direction is defined (thus periodic)
-    if (Rvec(iR,3) /= 0) then
-      Rz = Rvec(iR,3)
-    else
-      Rz = rhop(3, iR, ialpha,ialphap) ! Quintela et. al. (2023) DOI: 10.1103/PhysRevB.107.235416
-    end if
+    ! Lattice vector component. In a 2D crystal Rz = 0, so the z velocity comes only from the
+    ! position matrix elements (akernel), i.e. i[H,z] with the full position operator.
+    Rz=Rvec(iR,3)
 
 
     hderhop(1,iR,ialpha,ialphap)=complex(0.0d0,Rx)*hhop(ialpha,ialphap,iR)
@@ -696,13 +693,8 @@ do nnp=1,nn
       pgauge(nj,nn,nnp)=pgauge(nj,nn,nnp)+ &
       conjg(amu)*amup*pgaugekernel(nj,ialpha,ialphap)
 
-      if (nj == 3) then
-        vjseudoa(nj,nn,nnp)=vjseudoa(nj,nn,nnp)+ &
-        conjg(amu)*amup*hderkernel(nj,ialpha,ialphap)*(e(nnp)-e(nn))
-      else
-        vjseudoa(nj,nn,nnp)=vjseudoa(nj,nn,nnp)+ &
-        conjg(amu)*amup*hderkernel(nj,ialpha,ialphap)
-      end if
+      vjseudoa(nj,nn,nnp)=vjseudoa(nj,nn,nnp)+ &
+      conjg(amu)*amup*hderkernel(nj,ialpha,ialphap)
 
       vjseudob(nj,nn,nnp)=vjseudob(nj,nn,nnp)+conjg(amu)*amup* &
       (e(nn)*akernel(nj,ialpha,ialphap)-e(nnp)*conjg(akernel(nj,ialphap,ialpha)))* &
