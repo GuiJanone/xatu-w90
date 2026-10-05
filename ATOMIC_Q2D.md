@@ -277,9 +277,13 @@ use it, both opt-in and off by default:
   screening built from isolated layers. `decouple.hoppings true` computes `P`
   from bands with every interlayer element of `H(k)` and `S(k)` set to zero
   (`SystemTB::solveBands` with a mask, used only on the screening paths).
-  `decouple.localfields true` zeroes `P[G a, G' b]` for `G != G'` when `a` and `b`
-  are in different layers, after `computeAtomicPolarizability` and before the
-  solve. The BSE bands are untouched. With decoupled identical layers every band
+  `decouple.localfields true` solves `R = (I - P B')^-1 P` with `B'` the bare
+  kernel without its `G != 0` blocks between planes of different layers, so the
+  layers screen each other only through the in-plane average of the potential;
+  `W = B + B R B` keeps the full `B`. (Zeroing interlayer `G != G'` blocks of `P`
+  instead is not a valid approximation here: with one site per plane, the `G`
+  dependence of `P` is a pure phase, and the masked `P` is no longer negative
+  semidefinite.) The BSE bands are untouched. With decoupled identical layers every band
   is twofold degenerate, so a band window ending inside a pair is rejected.
 
 Post-processing scripts:

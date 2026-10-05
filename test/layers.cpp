@@ -277,25 +277,45 @@ static void decoupling() {
     auto reference = atomicBSE(*coupled, false, false);
     auto hoppings = atomicBSE(*coupled, true, false);
     auto fields = atomicBSE(*coupled, false, true);
-    const arma::cx_mat P0 = polarizability(*reference), Pa = polarizability(*hoppings), Pb = polarizability(*fields);
-    const arma::umat between = interlayer(*reference, false), betweenG = interlayer(*reference, true);
+    const arma::cx_mat P0 = polarizability(*reference), Pa = polarizability(*hoppings);
+    const arma::umat between = interlayer(*reference, false);
     const double scale = arma::abs(P0).max();
     const double hoppingResidual = largest(Pa, between)/scale;
     const double bandsChange = arma::abs(hoppings->eigvalKStack - reference->eigvalKStack).max();
-    // Local fields: exactly the interlayer G != G' entries removed, everything else as before.
-    const double fieldsResidual = largest(Pb, betweenG)/scale;
-    const double fieldsRest = largest(Pb - P0, 1 - betweenG)/scale;
-    const double fieldsRemoved = largest(P0, betweenG)/scale;
-
-    std::cout << "decoupling: plain vs decoupled on an uncoupled model " << unchanged
-              << "; decouple.hoppings interlayer P " << hoppingResidual << " (BSE bands change " << bandsChange << ")"
-              << "; decouple.localfields interlayer G != G' P " << fieldsResidual << ", other entries change "
-              << fieldsRest << ", removed entries were up to " << fieldsRemoved << " of max |P|" << std::endl;
-    require(unchanged < 1e-13, "decouple.hoppings changed the BSE of a model without interlayer hopping");
     require(hoppingResidual < 1e-12, "decouple.hoppings left an interlayer polarizability");
     require(bandsChange == 0, "decouple.hoppings changed the BSE bands");
-    require(fieldsResidual == 0 && fieldsRest < 1e-13, "decouple.localfields removed the wrong entries");
-    require(fieldsRemoved > 1e-6 && largest(P0, between)/scale > 1e-6, "test model has no interlayer response to remove");
+    require(largest(P0, between)/scale > 1e-6, "test model has no interlayer response to remove");
+
+    // Local fields: P untouched; R from the Dyson equation with the interlayer G != 0 Coulomb
+    // blocks removed, rebuilt here independently; W with the full bare kernel.
+    polarizability(*fields);
+    const xatu::AtomicScreeningResult full = reference->atomicScreeningResults()[0];
+    const xatu::AtomicScreeningResult cut = fields->atomicScreeningResults()[0];
+    const arma::uword n = reference->atomicPlanePositions().n_elem;
+    arma::cx_mat screeningB = full.B;
+    for (arma::uword i = n; i < screeningB.n_rows; i++) {
+        for (arma::uword j = n; j < screeningB.n_cols; j++) {
+            if (between(i, j)) screeningB(i, j) = 0;
+        }
+    }
+    const arma::cx_mat identity = arma::eye<arma::cx_mat>(arma::size(full.P));
+    const arma::cx_mat R = arma::solve(identity - cut.P*screeningB, cut.P);
+    const double pChange = arma::abs(cut.P - full.P).max()/scale;
+    const double rError = arma::abs(cut.R - R).max()/arma::abs(R).max();
+    const double wError = arma::abs(cut.W - (full.B + full.B*R*full.B)).max()/arma::abs(cut.W).max();
+    const double bChange = arma::abs(cut.B - full.B).max();
+    const double largestResponse = arma::eig_sym(0.5*(cut.R + cut.R.t())).max()/arma::abs(R).max();
+    const double wChange = arma::abs(cut.W - full.W).max()/arma::abs(full.W).max();
+    std::cout << "decoupling: plain vs decoupled on an uncoupled model " << unchanged
+              << "; decouple.hoppings interlayer P " << hoppingResidual << " (BSE bands change " << bandsChange << ")"
+              << "; decouple.localfields: P change " << pChange << ", R error " << rError << ", W error " << wError
+              << ", stored B change " << bChange << ", largest eigenvalue of R " << largestResponse
+              << ", W changes by " << wChange << std::endl;
+    require(unchanged < 1e-13, "decouple.hoppings changed the BSE of a model without interlayer hopping");
+    require(pChange < 1e-13 && bChange == 0, "decouple.localfields must change neither P nor the bare kernel");
+    require(rError < 1e-10 && wError < 1e-10, "decouple.localfields response differs from the independent solve");
+    require(largestResponse < 1e-12, "decouple.localfields response is not negative semidefinite");
+    require(wChange > 1e-8, "decouple.localfields changed nothing; test model has no interlayer local fields");
 
     // Lowest exciton energies with each approximation, at fixed numerics
     auto lowest = [](xatu::ExcitonTB& x) {
@@ -308,8 +328,6 @@ static void decoupling() {
     const arma::vec E0 = lowest(*reference), Ea = lowest(*hoppings), Eb = lowest(*fields), Eab = lowest(*both);
     std::cout << "toy shifts of the three lowest states (meV), at fixed numerics: hoppings " << 1e3*(Ea - E0).t()
               << "  localfields " << 1e3*(Eb - E0).t() << "  both " << 1e3*(Eab - E0).t();
-    // Decoupled bands already leave no interlayer response, so removing local fields adds nothing
-    require(arma::abs(Eab - Ea).max() < 1e-12, "decouple.localfields changed a polarizability with no interlayer part");
 
     // Identical decoupled layers: every band is doubly degenerate, so a window edge inside a pair must fail.
     const auto mirror = bilayer(0.4, 0.0);

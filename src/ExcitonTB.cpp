@@ -3815,7 +3815,7 @@ void ExcitonTB::printScreeningSummary() {
             std::cout << "Approximation: polarizability from layer-decoupled bands (decouple.hoppings); BSE bands unchanged" << std::endl;
         }
         if (decoupleLocalFields_) {
-            std::cout << "Approximation: interlayer local fields G != G' removed from the polarizability (decouple.localfields)" << std::endl;
+            std::cout << "Approximation: layers screen each other only through G = 0 (decouple.localfields); BSE bare interaction unchanged" << std::endl;
         }
         if (atomicZDecompositionRequested()) {
             std::cout << "z-plane-pair decomposition of the BSE direct term: enabled for "

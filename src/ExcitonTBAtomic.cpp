@@ -76,16 +76,22 @@ AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q) {
         eigveckqStack_.slice(ik)=U;
     }
     checkDecoupledWindow(eigvalkqStack_);
-    arma::cx_mat P=computeAtomicPolarizability(q);
-    if (decoupleLocalFields_) {
-        // Keep the interlayer response only between equal in-plane Fourier components
-        const arma::uvec planeLayer=layerIndices(atomicPlaneZ_,layerSplits_);
-        const arma::uword n=atomicPlaneZ_.n_elem;
-        for (arma::uword i=0; i<P.n_rows; ++i)
-            for (arma::uword j=0; j<P.n_cols; ++j)
-                if (i/n!=j/n && planeLayer(i%n)!=planeLayer(j%n)) P(i,j)=0;
-    }
-    return solveAtomicScreening(P,B);
+    const arma::cx_mat P=computeAtomicPolarizability(q);
+    if (!decoupleLocalFields_) return solveAtomicScreening(P,B);
+
+    // Layers screen each other only through the in-plane average of the potential: the
+    // response R is solved with the G != 0 Coulomb coupling between layers removed (B is
+    // block diagonal in G, G = 0 first). The electron-hole interaction keeps the full B.
+    const arma::uvec planeLayer=layerIndices(atomicPlaneZ_,layerSplits_);
+    const arma::uword n=atomicPlaneZ_.n_elem;
+    arma::cx_mat screeningB=B;
+    for (arma::uword i=n; i<B.n_rows; ++i)
+        for (arma::uword j=n; j<B.n_cols; ++j)
+            if (planeLayer(i%n)!=planeLayer(j%n)) screeningB(i,j)=0;
+    AtomicScreeningResult result=solveAtomicScreening(P,screeningB);
+    result.B=B;
+    result.W=B+B*result.R*B;
+    return result;
 }
 
 void ExcitonTB::computeAtomicScreening(const arma::mat& qPoints) {

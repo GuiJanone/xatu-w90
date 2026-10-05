@@ -63,8 +63,9 @@ class ScreeningConfiguration : public ConfigurationBase{
         // decouple.hoppings: polarizability from bands with every interlayer element of H(k)
         // and S(k) set to zero.
         bool decoupleHoppings = false;
-        // decouple.localfields: polarizability blocks with G != G' between planes of
-        // different layers set to zero.
+        // decouple.localfields: the screening response is solved with the G != 0 Coulomb
+        // coupling between planes of different layers removed; P and the bare
+        // electron-hole interaction are unchanged.
         bool decoupleLocalFields = false;
     };
 
