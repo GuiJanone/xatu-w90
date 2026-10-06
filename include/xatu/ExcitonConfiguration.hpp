@@ -27,7 +27,8 @@ class ExcitonConfiguration : public ConfigurationBase{
         // Displacement vector of the center of the BZ mesh.
         arma::rowvec shift;
         // Cutoff to be used 
-        double cutoff;
+        // Real-space interaction cutoff, in units of |a1|; 0 means the default ncells/2.5.
+        double cutoff = 0;
         // Bool true/false if Gcutoff was/was not found
         bool Gcutoff_found = false;
         // Dielectric constants

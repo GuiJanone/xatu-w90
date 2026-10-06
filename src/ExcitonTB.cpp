@@ -103,6 +103,9 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     }
 
     initializeExcitonAttributes(ncell, bands, parameters, Q);
+    if (cfg.excitonInfo.cutoff > 0){
+        this->cutoff_ = cfg.excitonInfo.cutoff;
+    }
 
     std::vector<arma::s64> valence, conduction;
     for(uint i = 0; i < bands.n_elem; i++){

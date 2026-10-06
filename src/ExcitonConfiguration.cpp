@@ -147,6 +147,9 @@ void ExcitonConfiguration::checkContentCoherence(){
     if(excitonInfo.eps.empty()){
         throw std::logic_error("'dielectric' must be specified");
     };
+    if(excitonInfo.cutoff < 0){
+        throw std::invalid_argument("'cutoff' must be positive (units of |a1|).");
+    };
     if(excitonInfo.layerSplits.n_elem > 1 &&
        arma::any(excitonInfo.layerSplits.tail(excitonInfo.layerSplits.n_elem - 1) <= excitonInfo.layerSplits.head(excitonInfo.layerSplits.n_elem - 1))){
         throw std::invalid_argument("'layer.split' plane indices must be strictly increasing.");
