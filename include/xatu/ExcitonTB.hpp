@@ -276,6 +276,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> rpaFT(int g, int g2, arma::rowvec) const;
         std::complex<double> motifFourierTransform(int, int, const arma::rowvec&, const arma::mat&, potptr);
         arma::cx_mat motifFTMatrix(const arma::rowvec&, const arma::mat&, potptr);
+        // Lattice vectors for the real-space lattice sums of the interaction; see the definition.
+        arma::mat interactionCells() const;
         arma::cx_mat extendMotifFT(const arma::cx_mat&);
 
         // Interaction matrix elements

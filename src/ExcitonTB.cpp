@@ -1204,6 +1204,51 @@ arma::cx_mat ExcitonTB::motifFTMatrix(const arma::rowvec& k, const arma::mat& ce
 }
 
 /**
+ * Lattice vectors R over which the real-space interaction is summed.
+ * @details keldysh() and coulomb() truncate the interaction at the bond cutoff
+ * |R + tau_b - tau_a| < r_c, with r_c = cutoff * |a1|. That is the only truncation: a disc
+ * centred on atom a is mapped onto itself by the point group, so the lattice sums keep the
+ * crystal symmetry. The list therefore holds every R that meets the cutoff for some pair of
+ * atoms, |R| < r_c + max |tau_b - tau_a| (in-plane part for 2D), and is not limited to the Born-von Karman supercell
+ * (exp(ik.R) is periodic on the k mesh). A disc of diameter 2 r_c at least as large as the
+ * shortest supercell vector would count a bond twice, so that case is rejected.
+ * @return Cartesian lattice vectors, one per row.
+ */
+arma::mat ExcitonTB::interactionCells() const {
+    const double rc = arma::norm(system->bravaisLattice.row(0)) * cutoff_;
+
+    const arma::mat neighbours = system_->truncateSupercell(5, 1E10);
+    arma::vec lengths = arma::sqrt(arma::sum(arma::square(neighbours), 1));
+    const double shortest = lengths(arma::find(lengths > 1E-8)).min();
+    const int nsupercell = ncell * system->factor;
+    if (2*rc >= nsupercell*shortest){
+        throw std::invalid_argument("Real-space cutoff r_c = " + std::to_string(rc) + " Angstrom (cutoff " +
+            std::to_string(cutoff_) + " |a1|): 2 r_c must be smaller than the shortest supercell vector, " +
+            std::to_string(nsupercell*shortest) + " Angstrom, or a bond is counted twice. Lower cutoff below " +
+            std::to_string(nsupercell*shortest/(2*arma::norm(system->bravaisLattice.row(0)))) + ".");
+    }
+
+    // A 2D lattice spans the xy plane, so only the in-plane part of tau_b - tau_a can bring a
+    // bond R + tau_b - tau_a inside the cutoff
+    const arma::uword components = system->ndim == 2 ? 1 : 2;
+    double separation = 0;
+    for (int a = 0; a < system->natoms; a++){
+        for (int b = 0; b < system->natoms; b++){
+            const arma::rowvec bond = system->motif.row(b) - system->motif.row(a);
+            separation = std::max(separation, arma::norm(bond.subvec(0, components)));
+        }
+    }
+    const double radius = rc + separation + 1E-4;
+
+    // Centred box of lattice coefficients large enough to hold the whole disc
+    int bound = 0;
+    for (int j = 0; j < system->ndim; j++){
+        bound = std::max(bound, (int)std::ceil(radius*arma::norm(system->reciprocalLattice.row(j))/(2*PI)));
+    }
+    return system_->truncateSupercell(2*bound + 2, radius);
+}
+
+/**
  * Method to extend the motif Fourier transform matrix to match the dimension of the
  * one-particle basis. 
  * @param motifFT Matrix storing the motif Fourier transform to be extended.
@@ -1527,8 +1572,8 @@ void ExcitonTB::initializeMotifFT(int i, const arma::mat& cells, potptr potentia
 void ExcitonTB::initializeResultsH0(){
 
     int nTotalBands = bandList.n_elem;
-    double radius = arma::norm(system->bravaisLattice.row(0)) * cutoff_;
-    arma::mat cells = system_->truncateSupercell(ncell, radius);
+    // Only the real-space lattice sums (direct term, and exchange) use the cells
+    const arma::mat cells = (this->mode == "realspace" || this->exchange) ? interactionCells() : arma::mat();
 
     uint nk = system->nk;
 
@@ -3722,8 +3767,7 @@ double ExcitonTB::edgeFermiGoldenRule(const ExcitonTB& targetExciton,
     }
     
     // Now compute motif FT using k of edge pair
-    double radius = arma::norm(system->bravaisLattice.row(0)) * cutoff_;
-    arma::mat cells = system_->truncateSupercell(ncell, radius);
+    const arma::mat cells = interactionCells();
     potptr potential = selectPotential(this->potential_);
 
     int natoms = system->natoms;
