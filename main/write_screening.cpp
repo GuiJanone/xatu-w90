@@ -5,7 +5,7 @@
 
 using namespace std::chrono;
 
-// run command: ./write_screening ../examples/material_models/DFT/hBN_base_HSE06.outp ../examples/excitonconfig/hBN_test.txt ../examples/screeningconfig/hBN_DFT_screening.txt <name_of_q_points_file>.dat
+// run command: ./write_screening ../examples/material_models/DFT/hBN_base_HSE06.outp ../examples/excitonconfig/hBN_reciprocal.txt ../examples/screeningconfig/hBN_DFT_screening.txt <name_of_q_points_file>.dat
 
 int main(int argc, char* argv[]){
 
@@ -65,6 +65,13 @@ int main(int argc, char* argv[]){
 
     const std::string screeningMode = screeningConfig->screeningInfo.screeningMode;
     const std::string screeningFunction = screeningConfig->screeningInfo.function;
+
+    // q2d_atomic writes its whole plane-resolved screening, whichever of the three functions is set
+    if (screeningMode == "q2d_atomic" && screeningFunction != "exciton") {
+        exciton.computeAtomicScreening(q_points_file);
+        exciton.writeAtomicScreening(rawname + "_q2d_atomic.dat");
+        return 0;
+    }
 
     if (screeningFunction == "dielectric") {
         if (screeningMode == "2d" || screeningMode == "q2d_legacy") {

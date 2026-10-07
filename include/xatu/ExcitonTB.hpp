@@ -349,6 +349,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Static dielectric function, BSE initialization and energies
         // Requires initializeHamiltonian(), as for the existing dielectric methods.
         void computeAtomicScreening(const arma::mat& qPoints);
+        void computeAtomicScreening(const std::string& qPointsFile);
         const std::vector<AtomicScreeningResult>& atomicScreeningResults() const { return screeningCache_.atomicResults; }
         const arma::vec& atomicPlanePositions() const { return atomicPlaneZ_; }
         void writeAtomicScreening(const std::string& filename) const;

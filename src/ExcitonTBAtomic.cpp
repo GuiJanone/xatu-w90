@@ -117,6 +117,10 @@ void ExcitonTB::computeAtomicScreening(const arma::mat& qPoints) {
     eigveckqStack_.reset(); eigvalkqStack_.reset();
 }
 
+void ExcitonTB::computeAtomicScreening(const std::string& qPointsFile) {
+    computeAtomicScreening(readQPointsFile(qPointsFile));
+}
+
 void ExcitonTB::computeAveragedDielectricMatrix(std::string filename) {
     computeAveragedDielectricMatrix(readQPointsFile(filename));
 }
