@@ -1,11 +1,5 @@
 # Xatu
 
-> **Quasi-2D atomic screening branch (`q2d_atomic`).** This checkout preserves
-> Pedro's Xatu history and adds the `q2d_atomic` and `q2d_averaged` screening
-> modes; see [ATOMIC_Q2D.md](ATOMIC_Q2D.md) and [Q2D_AVERAGED.md](Q2D_AVERAGED.md).
-> The upstream README follows below; its badges and results do not establish
-> validation of this branch.
-
 <div align=center>
 
 ![GitHub release (with filter)](https://img.shields.io/github/v/release/Peteracn96/xatu)
