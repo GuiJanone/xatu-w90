@@ -3406,7 +3406,8 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
 /**
  * Routine to diagonalize the BSE and return a Result object.
  * @param method Method to diagonalize the BSE, either 'diag' (standard diagonalization) 
- * 'davidson' (iterative diagonalization) or 'sparse' (Lanczos).
+ * 'davidson' (iterative diagonalization), 'sparse' (Lanczos) or 'zheevr' (lowest states only,
+ * for BSE dimensions beyond the reach of 'diag').
  * @param nstates Number of states to be stored from the diagonalization.
  * @return Result object storing the exciton energies and states.
  */ 
@@ -3422,8 +3423,17 @@ ResultTB* ExcitonTB::diagonalizeRaw(std::string method, int nstates){
     arma::cx_mat eigvec;
 
     if (method == "diag"){
+        // eig_sym sizes its workspace as N^2 in the 32-bit LAPACK integers
+        if (HBS.n_rows * HBS.n_rows > (arma::uword)std::numeric_limits<arma::blas_int>::max()){
+            throw std::invalid_argument("BSE dimension " + std::to_string(HBS.n_rows)
+                                        + " is too large for method 'diag'. Use 'zheevr' with the number of states needed.");
+        }
         std::cout << "exact diagonalization... " << std::flush;
         arma::eig_sym(eigval, eigvec, HBS);
+    }
+    else if (method == "zheevr"){
+        std::cout << "zheevr, lowest " << nstates << " states... " << std::flush;
+        lowest_eigenpairs(eigval, eigvec, HBS_, nstates);
     }
     else if (method == "davidson"){
         std::cout << "Davidson method... " << std::flush;

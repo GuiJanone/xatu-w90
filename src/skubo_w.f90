@@ -1,5 +1,5 @@
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-subroutine skubo_w(nR,norb,norb_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
+subroutine skubo_w(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
 rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack)
 implicit real*8 (a-h,o-z)
 
@@ -11,8 +11,8 @@ dimension shop(norb,norb,nR)
 dimension rkx(npointstotal)
 dimension rky(npointstotal)
 dimension rkz(npointstotal)
-dimension fk_ex(norb_ex,norb_ex)
-dimension e_ex(norb_ex)
+dimension fk_ex(norb_ex,nstates_ex) ! columns are the computed states, possibly fewer than norb_ex
+dimension e_ex(nstates_ex)
 ! dimension B(norb,3)
 dimension B(nR, norb*norb, 3)
 dimension rhop(3,nR,norb,norb)
@@ -91,7 +91,7 @@ end do
 
 !exciton arrays
 norb_ex_band=nv_ex*nc_ex !number of electron-hole pairs per k-point
-norb_ex_cut=norb_ex  !total number of optical transitions
+norb_ex_cut=nstates_ex  !total number of optical transitions
 allocate (vme_ex(3,norb_ex_cut,2))
 allocate (sigma_w_ex(3,3,nw))
 allocate (skubo_ex_int(3,3,norb_ex_cut))
@@ -99,7 +99,7 @@ vme_ex=0.0d0
 sigma_w_ex=0.0d0
 skubo_ex_int=0.0d0
 
-call exciton_oscillator_strength(nR,norb,norb_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
+call exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
                                  rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,vme,vme_ex,.false.)
 
 
@@ -222,7 +222,6 @@ endif
 ! write exciton oscillator strengths to a separate file
 open(unit=70, file=file_name_strength)
 
-norb_ex_cut = nv_ex*nc_ex*npointstotal
 do iex=1,norb_ex_cut
   write(70,*) e_ex(iex)*27.211385d0, &
                realpart(vme_ex(1,iex,1)), imagpart(vme_ex(1,iex,1)), &
@@ -237,7 +236,7 @@ return
 end
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-subroutine exciton_oscillator_strength(nR,norb,norb_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
+subroutine exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
   rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,vme,vme_ex,convert_to_au)
   implicit real*8 (a-h,o-z)
 
@@ -249,13 +248,13 @@ subroutine exciton_oscillator_strength(nR,norb,norb_ex,nv_ex,nc_ex,nv,Rvec,R,B,h
   dimension rkx(npointstotal)
   dimension rky(npointstotal)
   dimension rkz(npointstotal)
-  dimension fk_ex(norb_ex,norb_ex)
-  dimension e_ex(norb_ex)
+  dimension fk_ex(norb_ex,nstates_ex)
+  dimension e_ex(nstates_ex)
   dimension B(nR, norb*norb, 3)
   dimension rhop(3,nR,norb,norb)
   dimension eigval_stack(nv_ex + nc_ex,npointstotal)
   dimension eigvec_stack(norb,nv_ex + nc_ex,npointstotal)
-  dimension vme_ex(3,norb_ex,2)
+  dimension vme_ex(3,nstates_ex,2)
   dimension vme(npointstotal,3,nv_ex + nc_ex,nv_ex + nc_ex)
 
   !sp and exciton variables
@@ -332,7 +331,7 @@ subroutine exciton_oscillator_strength(nR,norb,norb_ex,nv_ex,nc_ex,nv,Rvec,R,B,h
 
   !exciton arrays
   norb_ex_band=nv_ex*nc_ex !number of electron-hole pairs per k-point
-  norb_ex_cut=norb_ex  !total number of optical transitions
+  norb_ex_cut=nstates_ex  !total number of optical transitions
 
   vme_ex=0.0d0
 

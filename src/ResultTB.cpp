@@ -340,6 +340,7 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     int nR = system->unitCellList.n_rows;
     int norb = system->basisdim;
     int norb_ex = exciton->excitonbasisdim;
+    int nstates_ex = m_eigval.n_elem;
     int filling = system->filling;
     int nv = exciton->valenceBands.n_elem;
     int nc = exciton->conductionBands.n_elem;
@@ -418,12 +419,12 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
     arma::vec eigval_ex = m_eigval;
 
-    arma::cx_cube vme_ex = arma::zeros<arma::cx_cube>(3, norb_ex, 2);
+    arma::cx_cube vme_ex = arma::zeros<arma::cx_cube>(3, nstates_ex, 2);
 
     std::complex<double>* vme = new std::complex<double>[3*nk*(nv + nc)*(nv + nc)];
     int convert_to_au = 1;
 
-    exciton_oscillator_strength_(&nR, &norb, &norb_ex, &nv, &nc, &filling, 
+    exciton_oscillator_strength_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
              Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
              rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
              vme, vme_ex.memptr(), &convert_to_au);
@@ -549,6 +550,7 @@ void ResultTB::writeAbsorptionSpectrum(){
     int nR = system->unitCellList.n_rows;
     int norb = system->basisdim;
     int norb_ex = exciton->excitonbasisdim;
+    int nstates_ex = m_eigval.n_elem;
     int filling = system->filling;
     int nv = exciton->valenceBands.n_elem;
     int nc = exciton->conductionBands.n_elem;
@@ -628,8 +630,12 @@ void ResultTB::writeAbsorptionSpectrum(){
     // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
     arma::vec eigval_ex = m_eigval;
 
+    if (nstates_ex < norb_ex){
+        std::printf("Absorption from the lowest %d of %d BSE states: the excitonic spectrum is only valid below %.4f eV.\n",
+                    nstates_ex, norb_ex, m_eigval.max());
+    }
 
-    skubo_w_(&nR, &norb, &norb_ex, &nv, &nc, &filling, 
+    skubo_w_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
              Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
              rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr());
 }
