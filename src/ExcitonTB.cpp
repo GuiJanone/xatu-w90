@@ -2097,7 +2097,35 @@ int ExcitonTB::fetchReciprocalLatticeVector(arma::rowvec G){
 }
 
 /**
+ * Diagonalizes H(k+q) on the auxiliary mesh for one q, into eigvalkqStack_ and eigveckqStack_.
+ * @details This is the state compute_2D_PolarizabilityMatrixElement reads for that q.
+ * @param q Momentum transfer.
+ * @return void
+*/
+void ExcitonTB::diagonalizeKQ(const arma::rowvec& q){
+
+    const uint nk = this->nk_aux;
+    const uint basisdim = system->basisdim;
+    this->eigvalkqStack_.set_size(basisdim, nk);
+    this->eigveckqStack_.set_size(basisdim, basisdim, nk);
+
+    #pragma omp parallel for
+    for (uint ik = 0; ik < nk; ik++){
+        arma::vec auxEigVal;
+        arma::cx_mat auxEigvec;
+        arma::rowvec kq = this->kpoints_aux.row(ik) + q;
+        system->solveBands(kq, auxEigVal, auxEigvec);
+
+        auxEigvec = fixGlobalPhase(auxEigvec);
+        this->eigvalkqStack_.col(ik) = auxEigVal;
+        this->eigveckqStack_.slice(ik) = auxEigvec;
+    }
+}
+
+/**
  * Method to compute the static 2D dielectric matrix in the BZ mesh.
+ * @details H(k+q) is diagonalized one q at a time, right before that q is used, and only for
+ * the q actually computed: the others follow from chi(-q) and are never diagonalized.
  * @return void
 */
 void ExcitonTB::compute_2D_DielectricMatrix(){
@@ -2123,12 +2151,10 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
         uint Nqpoints = this->qpoints_list_.n_rows;
         arma::mat q_points(Nqpoints, 3, arma::fill::zeros);
 
-        uint nk_aux = this->nk_aux;
         uint Nktotal = system->nk;
 
         q_points = this->qpoints_list_; 
         uint nq_count = 0;
-        uint basisdim = system->basisdim;
 
         const bool is_q2d_legacy = this->screeningMode_ == "q2d_legacy";
         const double d = this->d_;
@@ -2140,53 +2166,7 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
             std::cout << "Using analytical averaged Q2D dielectric matrix." << std::endl;
         }
         
-        std::cout << "Diagonalizing H(k+q) for every point q, for every point k... " << std::flush;
-
-        // In case the polarizability/dielectric matrix has been computed before with another routine, reshape to account for a different number of q points
-        if (this->eigvalkqStack_test.is_empty() || this->eigveckqStack_test.empty())
-        {
-            this->eigvalkqStack_test = arma::cube(basisdim, nk_aux, Nqpoints, arma::fill::zeros);
-
-            std::vector<arma::cx_cube> vector_aux;
-            vector_aux.resize(Nqpoints);
-            this->eigveckqStack_test = vector_aux;
-
-            for (uint iq = 0; iq < Nqpoints; ++iq)
-            {
-                this->eigveckqStack_test[iq] = arma::cx_cube(basisdim, basisdim, nk_aux, arma::fill::zeros);
-            }
-        }
-        else
-        {
-            this->eigvalkqStack_test.set_size(basisdim, nk_aux, Nqpoints);
-            this->eigveckqStack_test.resize(Nqpoints);
-
-            for (uint iq = 0; iq < Nqpoints; ++iq)
-            {
-                this->eigveckqStack_test[iq] = arma::cx_cube(basisdim, basisdim, nk_aux, arma::fill::zeros);
-            }
-        }
-
-        arma::vec auxEigVal(basisdim);
-        arma::cx_mat auxEigvec(basisdim, basisdim);
-
-        for (uint iq = 0; iq < Nqpoints; ++iq)
-        {
-            arma::rowvec q = q_points.row(iq);
-
-            for (uint i = 0; i < nk_aux; i++)
-            {
-                arma::rowvec kq = this->kpoints_aux.row(i) + q;
-                system->solveBands(kq, auxEigVal, auxEigvec);
-
-                auxEigvec = fixGlobalPhase(auxEigvec);
-                this->eigvalkqStack_test.slice(iq).col(i) = auxEigVal;
-                this->eigveckqStack_test[iq].slice(i) = auxEigvec;
-            };
-
-        }
-
-        std::cout << "\nDone. \nCalculation of the dielectric matrix in the BZ mesh at... \n" << std::flush;
+        std::cout << "Calculation of the dielectric matrix in the BZ mesh at... \n" << std::flush;
 
         arma::cx_mat auxvecsol(nGs,nGs,arma::fill::zeros);
         arma::cx_mat auxvec(nGs,nGs,arma::fill::eye);
@@ -2265,8 +2245,7 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
                 uint iq = indecesqg.row(ik*nGs*(nGs+1)/2)(0);
                 arma::rowvec q = q_points.row(iq);
 
-                this->eigvalkqStack_ = this->eigvalkqStack_test.slice(iq);
-                this->eigveckqStack_ = this->eigveckqStack_test[iq];
+                diagonalizeKQ(q);
 
                 #pragma omp parallel for
                 for (uint ig = 0; ig < nGs * (nGs + 1) / 2; ig++)
@@ -2308,8 +2287,7 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
                 uint iq = indecesqg.row(iq_i*nGs*(nGs + 1)/2 + ik*nGs*(nGs + 1)/2)(0); // indecesqg.row(i_aux)(0);
                 arma::rowvec q = q_points.row(iq);
 
-                this->eigvalkqStack_ = this->eigvalkqStack_test.slice(iq);
-                this->eigveckqStack_ = this->eigveckqStack_test[iq];
+                diagonalizeKQ(q);
 
                 uint negativeqindex = -1;
 
@@ -2382,8 +2360,7 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
                 uint iq = indecesqg.row(ik*nGs*(nGs + 1)/2)(0); 
                 arma::rowvec q = q_points.row(iq);
 
-                this->eigvalkqStack_ = this->eigvalkqStack_test.slice(iq);
-                this->eigveckqStack_ = this->eigveckqStack_test[iq];
+                diagonalizeKQ(q);
 
                 #pragma omp parallel for
                 for (uint ig = 0; ig < nGs * (nGs + 1) / 2; ig++)
@@ -2397,9 +2374,6 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
 
                     uint negativeG = fetchReciprocalLatticeVector(-G);
                     uint negativeG2 = fetchReciprocalLatticeVector(-G2);
-
-                    this->eigvalkqStack_ = this->eigvalkqStack_test.slice(iq);
-                    this->eigveckqStack_ = this->eigveckqStack_test[iq];
 
                     std::complex<double> Chi = 0.0;
 
@@ -2879,9 +2853,6 @@ void ExcitonTB::compute_2D_DielectricMatrix(const arma::mat& q_points){
 
         std::cout << "Computing 2D dielectric matrix in the specified q points... \n" << std::flush;
 
-        uint nk = this->nk_aux;
-        uint basisdim = system->basisdim;
-
         arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
         uint nGs = ReciprocalVectors.n_rows;
 
@@ -2915,23 +2886,10 @@ void ExcitonTB::compute_2D_DielectricMatrix(const arma::mat& q_points){
             }
         }
 
-        this->eigveckqStack_ = arma::cx_cube(basisdim, basisdim, nk);
-        this->eigvalkqStack_ = arma::mat(basisdim, nk);
-        vec auxEigVal(basisdim);
-        arma::cx_mat auxEigvec(basisdim, basisdim);
-
         for (uint iq = 0; iq < Nqpoints; iq++){
 
             arma::rowvec q = q_points.row(iq);
-
-            for (uint ik = 0; ik < nk; ik++){
-                arma::rowvec kq = this->kpoints_aux.row(ik) + q;
-                system->solveBands(kq, auxEigVal, auxEigvec);
-
-                auxEigvec = fixGlobalPhase(auxEigvec);
-                this->eigvalkqStack_.col(ik) = auxEigVal;
-                this->eigveckqStack_.slice(ik) = auxEigvec;
-            };
+            diagonalizeKQ(q);
 
             #pragma omp parallel for 
             for (uint ig = 0; ig < nGs*(nGs+1)/2; ig++){

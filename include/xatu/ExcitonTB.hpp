@@ -311,6 +311,7 @@ class ExcitonTB : public Exciton<SystemTB> {
 
         // Static dielectric function
         int fetchReciprocalLatticeVector(arma::rowvec);
+        void diagonalizeKQ(const arma::rowvec&);
         std::complex<double> computesinglePolarizabilityMatrixElement(arma::rowvec &, arma::rowvec &, arma::rowvec &);
         std::complex<double> compute_2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&);        
         std::complex<double> compute_quasi2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const double);
