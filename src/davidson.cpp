@@ -419,7 +419,8 @@ bool krylov_applicable(long long n, long long nwanted){
  * Extremal eigenpairs of a Hermitian operator A, given only X <- A X on blocks: the nlow algebraically smallest and
  * the nhigh largest eigenvalues (ascending in mu) with orthonormal eigenvectors X.
  * @details Thick-restart block Krylov (Rayleigh-Ritz on a basis expanded with the residuals of the unconverged
- * wanted Ritz pairs, which lie in the next Krylov block). Converged when ||A x - mu x|| <= tol |mu| for every wanted
+ * wanted Ritz pairs, filled up to the block size with those of the pairs just beyond them; the residuals lie in the
+ * next Krylov block). Converged when ||A x - mu x|| <= tol |mu| for every wanted
  * pair; the eigenvalue error is then O(tol^2 |mu|). Used with A = H^-1 (TDA, lowest states = largest mu) and
  * A = S^-1 = L^-1 s3 L^-H (full BSE, the modes closest to zero frequency = both ends of the spectrum of S^-1), where
  * A X costs two triangular solves with a Cholesky factor that is already available, so the tridiagonal reduction of
@@ -429,7 +430,10 @@ bool block_krylov_extremal(const std::function<void(arma::cx_mat&)>& op, long lo
                            arma::vec& mu, arma::cx_mat& X, double tol, KrylovReport& report){
     const long long b = krylov_block_size(n);
     const long long kl = nlow > 0 ? nlow + b : 0, kh = nhigh > 0 ? nhigh + b : 0;
-    const long long keep = std::min(n, kl + kh), Dmax = std::min(n, keep + 2*b);
+    // The basis grows by up to 6 blocks between thick restarts: with 2 (the first version) the Krylov space was too
+    // shallow for wanted states next to a dense continuum (25x25 ferromagnet, -n 50: no convergence in 300
+    // iterations; 18x18: 65 -> 32 iterations, 21x21: did not converge -> 45).
+    const long long keep = std::min(n, kl + kh), Dmax = std::min(n, keep + 6*b);
     const long long nw = nlow + nhigh;
     const int maxit = 300, patience = 40;   // give up after 40 iterations without halving the worst residual
     double best = 1E300;
@@ -456,6 +460,7 @@ bool block_krylov_extremal(const std::function<void(arma::cx_mat&)>& op, long lo
         arma::cx_mat Y;
         arma::eig_sym(th, Y, H);
         const long long D = V.n_cols;
+        // Wanted Ritz pairs (both ends) and, to fill the expansion block, the pairs just beyond them
         arma::uvec w(nw);
         for (long long a = 0; a < nlow; a++) w(a) = a;
         for (long long a = 0; a < nhigh; a++) w(nlow + a) = D - nhigh + a;
@@ -478,7 +483,27 @@ bool block_krylov_extremal(const std::function<void(arma::cx_mat&)>& op, long lo
         }
         if (worst < 0.5*best){ best = worst; lastGain = it; }
         if (it - lastGain > patience) break;   // stagnation (e.g. an ill-conditioned operator)
-        if (D + b > Dmax){
+
+        // Expansion block: residuals of the least converged wanted pairs, filled up to b with the residuals of the
+        // pairs just beyond the wanted ones. With few wanted states the block would otherwise be narrower than b,
+        // and the wanted states next to a dense part of the spectrum converge much faster with the buffer included.
+        std::sort(unc.rbegin(), unc.rend());
+        long long nb = std::min<long long>(b, unc.size());
+        arma::uvec pick(nb);
+        for (long long a = 0; a < nb; a++) pick(a) = unc[a].second;
+        arma::cx_mat Wn = R.cols(pick);
+        if (nb < b){
+            long long extra = std::min<long long>(b - nb, D - nw);
+            long long el = nlow > 0 ? (nhigh > 0 ? extra/2 : extra) : 0, eh = extra - el;
+            arma::uvec ib(el + eh);
+            for (long long a = 0; a < el; a++) ib(a) = nlow + a;
+            for (long long a = 0; a < eh; a++) ib(el + a) = D - nhigh - 1 - a;
+            if (ib.n_elem > 0){
+                arma::cx_mat Rb = AV*Y.cols(ib) - V*Y.cols(ib)*arma::diagmat(arma::cx_vec(th(ib), arma::zeros<arma::vec>(ib.n_elem)));
+                Wn = arma::join_rows(Wn, Rb);
+            }
+        }
+        if (D + (long long)Wn.n_cols > Dmax){
             // Thick restart: keep the kl lowest and kh highest Ritz vectors
             arma::uvec kk(keep);
             for (long long a = 0; a < kl; a++) kk(a) = a;
@@ -486,12 +511,6 @@ bool block_krylov_extremal(const std::function<void(arma::cx_mat&)>& op, long lo
             V = V*Y.cols(kk);
             AV = AV*Y.cols(kk);
         }
-        // Expand with the residuals of the least converged wanted pairs
-        std::sort(unc.rbegin(), unc.rend());
-        long long nb = std::min<long long>(b, unc.size());
-        arma::uvec pick(nb);
-        for (long long a = 0; a < nb; a++) pick(a) = unc[a].second;
-        arma::cx_mat Wn = R.cols(pick);
         for (int pass = 0; pass < 2; pass++) Wn -= V*(V.t()*Wn);
         arma::cx_mat Q;
         arma::qr_econ(Q, Rq, Wn);
