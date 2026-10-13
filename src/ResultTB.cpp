@@ -414,7 +414,8 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     arma::vec rky = system->kpoints.col(1);
     arma::vec rkz = system->kpoints.col(2);
 
-    // The velocities use the eigenvalues of H itself, so the scissor of the conduction bands is removed
+    // The velocities are built from the eigenvalues of H itself, so the scissor of the conduction
+    // bands is removed; the Fortran then rescales the interband ones to the scissored energies
     arma::mat eigval_qp = exciton->eigvalKStack;
     arma::mat eigval_sp = eigval_qp;
     eigval_sp.tail_rows(nc) -= exciton->scissor;
@@ -430,7 +431,7 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     exciton_oscillator_strength_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
              Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
              rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
-             vme, vme_ex.memptr(), &convert_to_au);
+             eigval_qp.memptr(), vme, vme_ex.memptr(), &convert_to_au);
 
     delete[] vme;
     return vme_ex.slice(0);
@@ -628,7 +629,8 @@ void ResultTB::writeAbsorptionSpectrum(){
     arma::vec rky = system->kpoints.col(1);
     arma::vec rkz = system->kpoints.col(2);
 
-    // The velocities use the eigenvalues of H itself, so the scissor of the conduction bands is removed
+    // The velocities are built from the eigenvalues of H itself, so the scissor of the conduction
+    // bands is removed; the Fortran then rescales the interband ones to the scissored energies
     arma::mat eigval_qp = exciton->eigvalKStack;
     arma::mat eigval_sp = eigval_qp;
     eigval_sp.tail_rows(nc) -= exciton->scissor;

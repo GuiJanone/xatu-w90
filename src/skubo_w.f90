@@ -102,7 +102,7 @@ sigma_w_ex=0.0d0
 skubo_ex_int=0.0d0
 
 call exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
-                                 rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,vme,vme_ex,.false.)
+                                 rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,eigval_qp_stack,vme,vme_ex,.false.)
 
 
 ! Obtain SP Kubo
@@ -239,7 +239,7 @@ end
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 subroutine exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
-  rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,vme,vme_ex,convert_to_au)
+  rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,eigval_qp_stack,vme,vme_ex,convert_to_au)
   implicit real*8 (a-h,o-z)
 
   !out of subroutine arrays
@@ -254,7 +254,8 @@ subroutine exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv
   dimension e_ex(nstates_ex)
   dimension B(nR, norb*norb, 3)
   dimension rhop(3,nR,norb,norb)
-  dimension eigval_stack(nv_ex + nc_ex,npointstotal)
+  dimension eigval_stack(nv_ex + nc_ex,npointstotal) ! eigenvalues of H, for the velocities
+  dimension eigval_qp_stack(nv_ex + nc_ex,npointstotal) ! with the scissor
   dimension eigvec_stack(norb,nv_ex + nc_ex,npointstotal)
   dimension vme_ex(3,nstates_ex,2)
   dimension vme(npointstotal,3,nv_ex + nc_ex,nv_ex + nc_ex)
@@ -305,6 +306,7 @@ subroutine exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv
     rkz=rkz*0.52917721067121d0
     e_ex=e_ex/27.211385d0
     eigval_stack=eigval_stack/27.211385d0
+    eigval_qp_stack=eigval_qp_stack/27.211385d0
   end if
 
   nbands = nv_ex + nc_ex
@@ -374,6 +376,16 @@ subroutine exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv
     !velocity matrix elements
     call get_eigen_vme(norb,nbands,skernel,hkernel,akernel,hderkernel, &
     pgaugekernel,hk_ev,e,pgauge,vjseudoa,vjseudob,vme(ibz, :, :, :))
+
+    ! Scissor: the interband velocity is i[H',r] with the scissored H', which rescales it by
+    ! the ratio of the scissored to the bare transition energy (1 without scissor)
+    do ic=nv_ex+1,nbands
+      do iv=1,nv_ex
+        fscis=(eigval_qp_stack(ic,ibz)-eigval_qp_stack(iv,ibz))/(e(ic)-e(iv))
+        vme(ibz,:,iv,ic)=vme(ibz,:,iv,ic)*fscis
+        vme(ibz,:,ic,iv)=vme(ibz,:,ic,iv)*fscis
+      end do
+    end do
 
     !fill V_N
     !!$OMP critical

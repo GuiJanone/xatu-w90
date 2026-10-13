@@ -21,7 +21,7 @@ extern "C" {
                   double* Rvec, double* bravaisLattice, double* motif, 
                   std::complex<double>* hhop, double* shop, int* nk, double* rkx, 
                   double* rky, double* rkz, std::complex<double>* fk_ex, double* e_ex, 
-                  double* eigval_stack, std::complex<double>* eigvec_stack, std::complex<double>* vme,
+                  double* eigval_stack, std::complex<double>* eigvec_stack, double* eigval_qp_stack, std::complex<double>* vme,
                   std::complex<double>* vme_ex, int* convert_to_au);
 }
 
