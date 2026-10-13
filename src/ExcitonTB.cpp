@@ -1128,6 +1128,19 @@ void ExcitonTB::solveScreeningBands(arma::rowvec& k, arma::vec& eigval, arma::cx
     else{
         system_->solveBands(k, eigval, eigvec);
     }
+    applyScissor(eigval);
+}
+
+/**
+ * Scissor cut: rigid shift of every band above the Fermi level, applied right after each
+ * diagonalization so that the BSE, the screening and every other use of the band energies see
+ * the same corrected gap. The eigenvectors are unchanged.
+ * @param eigval Eigenvalues of H(k), in ascending order over the full basis.
+ */
+void ExcitonTB::applyScissor(arma::vec& eigval) const {
+    for (arma::uword i = system_->fermiLevel + 1; i < eigval.n_elem; i++){
+        eigval(i) += this->scissor_;
+    }
 }
 
 /**
@@ -1601,6 +1614,7 @@ void ExcitonTB::initializeResultsH0(){
     for (uint i = 0; i < nk; i++){
         arma::rowvec k = system->kpoints.row(i);
         system->solveBands(k, auxEigVal, auxEigvec);
+        applyScissor(auxEigVal);
 
         auxEigvec = fixGlobalPhase(auxEigvec);
         eigvalKStack_.col(i) = auxEigVal(bandList);
@@ -1609,6 +1623,7 @@ void ExcitonTB::initializeResultsH0(){
         if(arma::norm(Q) != 0){
             arma::rowvec kQ = system->kpoints.row(i) + Q;
             system->solveBands(kQ, auxEigVal, auxEigvec);
+            applyScissor(auxEigVal);
 
             auxEigvec = fixGlobalPhase(auxEigvec);
             eigvalKQStack_.col(i) = auxEigVal(bandList);
@@ -2052,6 +2067,7 @@ void ExcitonTB::PolarizabilityMesh() {
             {
                 arma::rowvec kq = this->kpoints_aux.row(i) + q;
                 system->solveBands(kq, auxEigVal, auxEigvec);
+                applyScissor(auxEigVal);
                 auxEigvec = fixGlobalPhase(auxEigvec);
                 this->eigvalkqStack_.col(i) = auxEigVal;
                 this->eigveckqStack_.slice(i) = auxEigvec;
@@ -2115,6 +2131,7 @@ void ExcitonTB::diagonalizeKQ(const arma::rowvec& q){
         arma::cx_mat auxEigvec;
         arma::rowvec kq = this->kpoints_aux.row(ik) + q;
         system->solveBands(kq, auxEigVal, auxEigvec);
+        applyScissor(auxEigVal);
 
         auxEigvec = fixGlobalPhase(auxEigvec);
         this->eigvalkqStack_.col(ik) = auxEigVal;
@@ -2567,6 +2584,7 @@ void ExcitonTB::augment_2D_DielectricMatrix(double Gcutoff){
             {
                 arma::rowvec kq = this->kpoints_aux.row(i) + q;
                 system->solveBands(kq, auxEigVal, auxEigvec);
+                applyScissor(auxEigVal);
 
                 auxEigvec = fixGlobalPhase(auxEigvec);
                 this->eigvalkqStack_test.slice(iq).col(i) = auxEigVal;
@@ -3016,6 +3034,7 @@ std::complex<double> ExcitonTB::computesingleDielectricFunctionMatrixElement() {
         for (uint i = 0; i < nk; i++){
             arma::rowvec kq = k_points.row(i) + q;
             system->solveBands(kq, auxEigVal, auxEigvec);
+            applyScissor(auxEigVal);
 
             auxEigvec = fixGlobalPhase(auxEigvec);
             this->eigvalkqStack_.col(i) = auxEigVal;
@@ -3137,6 +3156,7 @@ void ExcitonTB::compute_ScreenedPotential_regularization(bool is_system_isotropi
         {
             arma::rowvec kq = this->kpoints_aux.row(i) + q;
             system->solveBands(kq, auxEigVal, auxEigvec);
+            applyScissor(auxEigVal);
             auxEigvec = fixGlobalPhase(auxEigvec);
             this->eigvalkqStack_.col(i) = auxEigVal;
             this->eigveckqStack_.slice(i) = auxEigvec;
@@ -3335,8 +3355,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         }
         
         if (i == j){
-            HBS_(i, j) = (this->scissor + 
-                          eigvalKQStack.col(kQ_index)(c) - eigvalKStack.col(k_index)(v))/2. 
+            HBS_(i, j) = (eigvalKQStack.col(kQ_index)(c) - eigvalKStack.col(k_index)(v))/2. 
                           - (D - X)/2.;            
         }
         else{
@@ -3634,6 +3653,7 @@ arma::rowvec ExcitonTB::findElectronHolePair(const ExcitonTB& targetExciton, dou
             
             k = min_k * (1 - i/n) + max_k * i/n;
             targetExciton.system->solveBands(k, eigval, eigvec);
+            targetExciton.applyScissor(eigval);
 
             eigval = eigval(targetExciton.bandList);
             vEnergy = eigval(0);
@@ -3641,6 +3661,7 @@ arma::rowvec ExcitonTB::findElectronHolePair(const ExcitonTB& targetExciton, dou
             if(arma::norm(Q) != 0){
                 arma::rowvec kQ = k + Q;
                 targetExciton.system->solveBands(kQ, eigval, eigvec);
+                targetExciton.applyScissor(eigval);
 
                 eigval = eigval(targetExciton.bandList);
             }
@@ -3704,6 +3725,7 @@ double ExcitonTB::edgeFermiGoldenRule(const ExcitonTB& targetExciton,
     arma::cx_vec coefsK, coefsKQ;
 
     targetExciton.system->solveBands(k, eigval, eigvec);
+    targetExciton.applyScissor(eigval);
 
     eigvec = fixGlobalPhase(eigvec);
     eigvec = eigvec.cols(targetExciton.bandList);
@@ -3712,6 +3734,7 @@ double ExcitonTB::edgeFermiGoldenRule(const ExcitonTB& targetExciton,
     if(arma::norm(Q) != 0){
         arma::rowvec kQ = k + Q;
         targetExciton.system->solveBands(kQ, eigval, eigvec);
+        targetExciton.applyScissor(eigval);
 
         eigvec = fixGlobalPhase(eigvec);
         eigvec = eigvec.cols(targetExciton.bandList);

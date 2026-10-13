@@ -672,12 +672,12 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
         out.Edirect_V += partial.bareScalar;
     }
 
-    // Kinetic (H0) expectation value, from the same stacks, scissor and basis rows BShamiltonian used.
+    // Kinetic (H0) expectation value, from the same stacks (scissor included) and basis rows BShamiltonian used.
     arma::vec h0(basisDimBSE);
     for (arma::uword b = 0; b < basisDimBSE; ++b) {
         const uint32_t k_index = basis(b, 2);
-        h0(b) = this->scissor + eigvalKQStack.col(k_index)(bandToIndex[basis(b, 1)])
-                              - eigvalKStack.col(k_index)(bandToIndex[basis(b, 0)]);
+        h0(b) = eigvalKQStack.col(k_index)(bandToIndex[basis(b, 1)])
+              - eigvalKStack.col(k_index)(bandToIndex[basis(b, 0)]);
     }
 
     for (arma::uword s = 0; s < nStates; ++s) {

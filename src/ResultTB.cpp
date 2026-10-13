@@ -414,7 +414,10 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     arma::vec rky = system->kpoints.col(1);
     arma::vec rkz = system->kpoints.col(2);
 
-    arma::mat eigval_sp = exciton->eigvalKStack;
+    // The velocities use the eigenvalues of H itself, so the scissor of the conduction bands is removed
+    arma::mat eigval_qp = exciton->eigvalKStack;
+    arma::mat eigval_sp = eigval_qp;
+    eigval_sp.tail_rows(nc) -= exciton->scissor;
     arma::cx_cube eigvec_sp = localOrbitalEigenvectors();
     // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
     arma::vec eigval_ex = m_eigval;
@@ -625,7 +628,10 @@ void ResultTB::writeAbsorptionSpectrum(){
     arma::vec rky = system->kpoints.col(1);
     arma::vec rkz = system->kpoints.col(2);
 
-    arma::mat eigval_sp = exciton->eigvalKStack;
+    // The velocities use the eigenvalues of H itself, so the scissor of the conduction bands is removed
+    arma::mat eigval_qp = exciton->eigvalKStack;
+    arma::mat eigval_sp = eigval_qp;
+    eigval_sp.tail_rows(nc) -= exciton->scissor;
     arma::cx_cube eigvec_sp = localOrbitalEigenvectors();
     // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
     arma::vec eigval_ex = m_eigval;
@@ -637,7 +643,8 @@ void ResultTB::writeAbsorptionSpectrum(){
 
     skubo_w_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
              Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
-             rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr());
+             rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
+             eigval_qp.memptr());
 }
 
 /**

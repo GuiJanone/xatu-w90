@@ -1,6 +1,6 @@
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 subroutine skubo_w(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
-rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack)
+rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,eigval_qp_stack)
 implicit real*8 (a-h,o-z)
 
 !out of subroutine arrays
@@ -16,7 +16,8 @@ dimension e_ex(nstates_ex)
 ! dimension B(norb,3)
 dimension B(nR, norb*norb, 3)
 dimension rhop(3,nR,norb,norb)
-dimension eigval_stack(nv_ex + nc_ex,npointstotal)
+dimension eigval_stack(nv_ex + nc_ex,npointstotal) ! eigenvalues of H, for the velocities
+dimension eigval_qp_stack(nv_ex + nc_ex,npointstotal) ! with the scissor, for the transition energies
 dimension eigvec_stack(norb,nv_ex + nc_ex,npointstotal)
 
 !sp and exciton variables
@@ -65,6 +66,7 @@ rky=rky*0.52917721067121d0
 rkz=rkz*0.52917721067121d0
 e_ex=e_ex/27.211385d0
 eigval_stack=eigval_stack/27.211385d0
+eigval_qp_stack=eigval_qp_stack/27.211385d0
 
 call crossproduct(R(1,1),R(1,2),R(1,3),R(2,1), &
 R(2,2),R(2,3),cx,cy,cz)
@@ -105,7 +107,7 @@ call exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv,Rvec,
 
 ! Obtain SP Kubo
 do ibz=1,npointstotal
-  e(:) = eigval_stack(:, ibz)
+  e(:) = eigval_qp_stack(:, ibz)
 
   !get strength for kubo SP
   call get_kubo_intens(nv_ex,npointstotal,vcell,nbands,e,vme(ibz, :, :, :),nw,wp,sigma_w_sp,eta)

@@ -341,6 +341,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         void ensureAuxiliaryKStates();
         // Bands entering the screening polarizability; see decouple.hoppings.
         void solveScreeningBands(arma::rowvec&, arma::vec&, arma::cx_mat&) const;
+        void applyScissor(arma::vec&) const;
         void checkDecoupledWindow(const arma::mat& energies) const;
         void diagonalizeAuxiliaryMesh();
         void invalidateScreeningCaches();

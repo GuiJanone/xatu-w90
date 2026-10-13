@@ -31,7 +31,7 @@ class Exciton {
         // General Exciton attributes
         int ncell_, nbands_, nrmbands_;
         uint32_t totalCells_, excitonbasisdim_;
-        double scissor_;
+        double scissor_ = 0;
         arma::ivec bands_, valenceBands_, conductionBands_;
         arma::uvec bandList_;
         arma::imat basisStates_;
