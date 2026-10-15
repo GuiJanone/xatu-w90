@@ -3,6 +3,8 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <map>
+#include <cstdint>
 #include <omp.h>
 #include <sstream>
 #include <stdlib.h>
@@ -4249,4 +4251,168 @@ void ExcitonTB::readInverseDielectricMatrix(std::string filename_screening) {
 
     file.close();
 }
+
+/**
+ * Size and FNV-1a hash of the bytes of an Armadillo array, to recognize the same input later.
+ */
+template <typename T>
+static std::string arrayFingerprint(const T& array){
+    std::uint64_t hash = 1469598103934665603ULL;
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(array.memptr());
+    for (std::size_t i = 0; i < array.n_elem*sizeof(typename T::elem_type); i++){
+        hash ^= bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    std::ostringstream out;
+    out << array.n_elem << ":" << std::hex << hash;
+    return out.str();
+}
+
+/**
+ * Every input the stored screening depends on, as key-value pairs written in the header of
+ * the screening file and compared when it is read back.
+ * @details The q=0 head is not stored but recomputed, so 'percentage' is not part of it.
+ */
+std::vector<std::pair<std::string, std::string>> ExcitonTB::screeningSignature() const {
+    auto number = [](double x){ std::ostringstream s; s << std::setprecision(17) << x; return s.str(); };
+    const bool decoupled = decoupleHoppings_ || decoupleLocalFields_;
+    return {
+        {"screening.mode", screeningMode_},
+        {"valence.bands", std::to_string(nvalencebands_)},
+        {"conduction.bands", std::to_string(nconductionbands_)},
+        {"ncell_aux", std::to_string(ncell_aux_)},
+        {"spin_degeneracy", std::to_string(g_s_)},
+        {"thickness", number(d_)},
+        {"zaverage", (zaverage_zmin_set_ ? number(zaverage_zmin_) : "default") + " " +
+                     (zaverage_zmax_set_ ? number(zaverage_zmax_) : "default") + " " + number(zaverage_margin_)},
+        {"decouple.hoppings", decoupleHoppings_ ? "true" : "false"},
+        {"decouple.localfields", decoupleLocalFields_ ? "true" : "false"},
+        {"layers", decoupled ? arrayFingerprint(sameLayerOrbitals_) : "unused"},
+        {"gauge", gauge_},
+        {"scissor", number(scissor_)},
+        {"bse_kpoints", arrayFingerprint(system->kpoints)},
+        {"aux_kpoints", arrayFingerprint(kpoints_aux_)},
+        {"gvectors", arrayFingerprint(trunreciprocalLattice_)},
+        {"basisdim", std::to_string(system->basisdim)},
+        {"filling", std::to_string(system->filling)},
+        {"lattice", arrayFingerprint(system->bravaisLattice)},
+        {"motif", arrayFingerprint(system->motif)},
+        {"cells", arrayFingerprint(system->unitCellList)},
+        {"hamiltonian", arrayFingerprint(system->hamiltonianMatrices)},
+        {"overlap", arrayFingerprint(system->overlapMatrices)}
+    };
+}
+
+/**
+ * Writes the screening the BSE uses, so that later runs with the same screening inputs can
+ * read it instead of computing it: a text header with screeningSignature, then the arrays in
+ * Armadillo binary format, at full precision.
+ * @param filename Screening file, the exciton key screening.file.
+ */
+void ExcitonTB::saveScreening(const std::string& filename) const {
+    std::ofstream out(filename, std::ios::binary);
+    if (!out){
+        throw std::runtime_error("Could not open the screening file " + filename + " for writing.");
+    }
+    out << "xatu_screening_v1\n";
+    for (const auto& entry : screeningSignature()){
+        out << entry.first << " " << entry.second << "\n";
+    }
+    out << "end\n";
+
+    bool ok = true;
+    if (screeningMode_ == "q2d_atomic"){
+        for (const arma::cx_mat& W : screeningCache_.atomicW){
+            ok = ok && W.save(out, arma::arma_binary);
+        }
+    }
+    else{
+        ok = Invepsilonmatrix_.save(out, arma::arma_binary);
+        if (screeningMode_ == "q2d_averaged"){
+            ok = ok && averagedWmatrix_.save(out, arma::arma_binary);
+        }
+    }
+    if (!ok || !out){
+        throw std::runtime_error("Writing the screening file " + filename + " failed.");
+    }
+    std::cout << "Screening written to file: " << filename << std::endl;
+}
+
+/**
+ * Reads the screening written by saveScreening, if the file exists.
+ * @details Stops if the file was written for different screening inputs, listing them. The
+ * q=0 head is recomputed as in BShamiltonian, which only takes one or two q points.
+ * @param filename Screening file, the exciton key screening.file.
+ * @return false if the file does not exist, so the screening has to be computed.
+ */
+bool ExcitonTB::loadScreening(const std::string& filename){
+    std::ifstream in(filename, std::ios::binary);
+    if (!in){
+        return false;
+    }
+    if (atomicZDecompositionRequested()){
+        throw std::invalid_argument("zdecomposition.states needs the bare kernel, which the screening file does not store. "
+                                    "Remove one of zdecomposition.states or screening.file.");
+    }
+
+    std::string line;
+    std::getline(in, line);
+    if (line != "xatu_screening_v1"){
+        throw std::runtime_error(filename + " is not a xatu screening file.");
+    }
+    std::map<std::string, std::string> stored;
+    while (std::getline(in, line) && line != "end"){
+        const std::size_t space = line.find(' ');
+        stored[line.substr(0, space)] = space == std::string::npos ? "" : line.substr(space + 1);
+    }
+    if (line != "end"){
+        throw std::runtime_error("The header of the screening file " + filename + " is incomplete.");
+    }
+
+    std::string mismatches;
+    for (const auto& entry : screeningSignature()){
+        const auto it = stored.find(entry.first);
+        const std::string value = it == stored.end() ? "missing" : it->second;
+        if (value != entry.second){
+            mismatches += "\n  " + entry.first + ": file " + value + ", input " + entry.second;
+        }
+    }
+    if (!mismatches.empty()){
+        throw std::invalid_argument("The screening in " + filename + " was computed for different inputs:" + mismatches +
+                                    "\nRemove the file, or point screening.file to a new one, to compute it again.");
+    }
+
+    const arma::uword nq = system->kpoints.n_rows;
+    if (screeningMode_ == "q2d_atomic"){
+        std::vector<arma::cx_mat> stack(nq);
+        for (arma::cx_mat& W : stack){
+            if (!W.load(in, arma::arma_binary)){
+                throw std::runtime_error("The screening file " + filename + " is truncated or corrupt.");
+            }
+        }
+        // As BShamiltonian does before building the stack: planes, then the q=0 head.
+        ensureAtomicPlanes();
+        ensureAuxiliaryKStates();
+        computeAtomicRegularization();
+        setq_points_list(system->kpoints);
+        screeningCache_.atomicW = std::move(stack);
+        screeningCache_.atomicV.clear();
+        screeningCache_.atomicReady = true;
+        eigveckStack_.reset(); eigvalkStack_.reset();
+        eigveckqStack_.reset(); eigvalkqStack_.reset();
+    }
+    else{
+        bool ok = Invepsilonmatrix_.load(in, arma::arma_binary) && Invepsilonmatrix_.n_slices == nq;
+        if (screeningMode_ == "q2d_averaged"){
+            ok = ok && averagedWmatrix_.load(in, arma::arma_binary) && averagedWmatrix_.n_slices == nq;
+            setq_points_list(system->kpoints);
+        }
+        if (!ok){
+            throw std::runtime_error("The screening file " + filename + " is truncated or corrupt.");
+        }
+    }
+    std::cout << "Screening read from file: " << filename << " (not recomputed)" << std::endl;
+    return true;
+}
+
 }

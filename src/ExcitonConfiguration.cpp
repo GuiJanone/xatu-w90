@@ -1,5 +1,6 @@
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include "xatu/ExcitonConfiguration.hpp"
 
 namespace xatu {
@@ -123,6 +124,10 @@ void ExcitonConfiguration::parseContent(){
         else if(arg == "layer.zcuts"){
             std::vector<double> zcuts = parseLine<double>(content[0]);
             excitonInfo.layerZcuts = arma::vec(zcuts);
+        }
+        else if(arg == "screening.file"){
+            std::istringstream line(content[0]);
+            line >> excitonInfo.screeningFile;
         }
         else{    
             std::cout << "Unexpected argument: " << arg << ", skipping block..." << std::endl;

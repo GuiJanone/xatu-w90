@@ -119,6 +119,14 @@ int main(int argc, char* argv[]){
         excitonConfig.reset(new xatu::ExcitonConfiguration(excitonfile));
     }
 
+    // screening.file: screening read from a previous run if the file exists, written after BShamiltonian if not
+    const std::string screeningFile = excitonConfig->excitonInfo.screeningFile;
+    bool screeningLoaded = false;
+    if (!screeningFile.empty() && (!screeningArg.isSet() || screeningConfig->screeningInfo.function != "exciton" ||
+                                   excitonConfig->excitonInfo.potential != "rpa" || excitonConfig->excitonInfo.mode != "reciprocalspace")) {
+        throw std::invalid_argument("screening.file needs the rpa potential in reciprocal space and -z with function exciton.");
+    }
+
     // -------------------------- Main body ---------------------------
 
     xatu::printHeader();
@@ -260,7 +268,14 @@ int main(int argc, char* argv[]){
                 bulkExciton.writeBZtofile();
             }
 
-            if (screeningMode != "q2d_atomic") {
+            if (!screeningFile.empty()) {
+                screeningLoaded = bulkExciton.loadScreening(screeningFile);
+                if (screeningLoaded && screeningMode != "q2d_atomic") {
+                    bulkExciton.printLoadedScreeningSummary();
+                }
+            }
+
+            if (screeningMode != "q2d_atomic" && !screeningLoaded) {
                 std::cout << "Proceeding with computation of the permittivity matrix..." << std::endl;
                 if (screeningMode == "q2d_averaged") {
                     bulkExciton.computeAveragedDielectricMatrix(bulkExciton.system->kpoints);
@@ -281,6 +296,9 @@ int main(int argc, char* argv[]){
     }
 
     bulkExciton.BShamiltonian();
+    if (!screeningFile.empty() && !screeningLoaded) {
+        bulkExciton.saveScreening(screeningFile);
+    }
     auto results = bulkExciton.diagonalize(method, nstates);
 
     cout << "+---------------------------------------------------------------------------+" << endl;

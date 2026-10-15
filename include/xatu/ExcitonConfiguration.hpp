@@ -62,6 +62,8 @@ class ExcitonConfiguration : public ConfigurationBase{
         arma::uvec layerSplits = {};
         // Alternative to layerSplits: heights between atomic planes where a new layer starts.
         arma::vec layerZcuts = {};
+        // File with the screening of a previous run (rpa only): read if it exists, else written.
+        std::string screeningFile;
     };
 
     public:

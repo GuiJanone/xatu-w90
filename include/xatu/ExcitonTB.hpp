@@ -342,6 +342,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Bands entering the screening polarizability; see decouple.hoppings.
         void solveScreeningBands(arma::rowvec&, arma::vec&, arma::cx_mat&) const;
         void applyScissor(arma::vec&) const;
+        std::vector<std::pair<std::string, std::string>> screeningSignature() const;
         void checkDecoupledWindow(const arma::mat& energies) const;
         void diagonalizeAuxiliaryMesh();
         void invalidateScreeningCaches();
@@ -415,6 +416,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         void writeDielectricMatrix(std::string) const;
         void printScreeningSummary();
         void printLoadedScreeningSummary() const;
+        // Screening reuse (exciton key screening.file): written once, read back by later runs
+        void saveScreening(const std::string&) const;
+        bool loadScreening(const std::string&);
 
         // Verifies if potential chosen is 'rpa' and if a screening file was not provided
         void verifypotential();
