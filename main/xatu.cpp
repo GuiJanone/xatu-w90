@@ -22,6 +22,7 @@ int main(int argc, char* argv[]){
     TCLAP::CmdLine cmd("Command line interface options of the Xatu binary. For a more detailed description, refer to the user guide or the API documentation.", ' ', "1.0");
 
     TCLAP::ValueArg<int>    statesArg("n", "states", "Specify number of exciton states to show.", false, 8, "No. states", cmd);
+    TCLAP::ValueArg<double> energycutoff("t", "ecut", "Specify up to high energy to print excitons (eV).", false, 0.0, "En cutoff", cmd);
     TCLAP::ValueArg<int>    precisionArg("p", "precision", "Desired energy precision. Used to compute degeneracies.", false, 6, "No. decimals", cmd);
     TCLAP::SwitchArg        spinArg("s", "spin", "Compute exciton spin and write it to file.", cmd, false);
     TCLAP::SwitchArg        layersArg("l", "layers", "Compute the joint electron-hole layer probabilities and write them to file. Needs layer.split or layer.zcuts in the exciton file.", cmd, false);
@@ -321,11 +322,17 @@ int main(int argc, char* argv[]){
     }
     auto results = bulkExciton.diagonalize(method, nstates);
 
+    // --ecut: the terminal, .eigval, .states, .spin and -H keep the states up to the one closest to it
+    int nshown = nstates;
+    if (energycutoff.getValue() != 0.0) {
+        nshown = (int)arma::abs(results->eigval - energycutoff.getValue()).index_min() + 1;
+    }
+
     cout << "+---------------------------------------------------------------------------+" << endl;
     cout << "|                                    Results                                |" << endl;
     cout << "+---------------------------------------------------------------------------+" << endl;
 
-    xatu::printEnergies(results, nstates, decimals);
+    xatu::printEnergies(results, nshown, decimals);
 
     cout << "+---------------------------------------------------------------------------+" << endl;
     cout << "|                                    Output                                 |" << endl;
@@ -347,7 +354,7 @@ int main(int argc, char* argv[]){
     if(writeHDF5){
         xatu::HDF5ExportOptions h5options;
         h5options.filename    = output + ".h5";
-        h5options.nstates     = nstates;
+        h5options.nstates     = nshown;
         h5options.writeStates = eigenstatesArg.isSet();
         h5options.writeKWF    = reciprocalArg.isSet();
         h5options.writeRSWF   = realspaceArg.isSet();
@@ -374,7 +381,7 @@ int main(int argc, char* argv[]){
 
         std::cout << "Writing eigvals to file: " << filename_en << std::endl;
         fprintf(textfile_en, "%d\n", excitonConfig->excitonInfo.ncell);
-        results->writeEigenvalues(textfile_en, nstates);
+        results->writeEigenvalues(textfile_en, nshown);
 
         fclose(textfile_en);
     }
@@ -385,7 +392,7 @@ int main(int argc, char* argv[]){
         FILE* textfile_st = fopen(filename_st.c_str(), "w");
 
         std::cout << "Writing states to file: " << filename_st << std::endl;
-        results->writeStates(textfile_st, nstates);
+        results->writeStates(textfile_st, nshown);
 
         fclose(textfile_st);
     }
@@ -437,7 +444,7 @@ int main(int argc, char* argv[]){
         FILE* textfile_spin = fopen(filename_spin.c_str(), "w");
 
         std::cout << "Writing excitons spin fo file: " << filename_spin << std::endl;
-        results->writeSpin(nstates, textfile_spin);
+        results->writeSpin(nshown, textfile_spin);
     }
 
     bool writeLayers = layersArg.isSet();
