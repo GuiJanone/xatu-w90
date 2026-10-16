@@ -27,9 +27,13 @@ ifeq ($(TEST), 1)
 	CFLAGS = -Wall -lm $(TEST_FP_FLAGS)
 	FFLAGS = -Wall -Wno-tabs -lm $(TEST_FP_FLAGS)
 endif
+# HDF5 headers and library can be given on the command line, e.g. on Debian/Ubuntu
+#   make build xatu HDF5=1 HDF5_CFLAGS=-I/usr/include/hdf5/serial HDF5_LIBS=-lhdf5_serial
+HDF5_CFLAGS ?=
+HDF5_LIBS ?= -lhdf5
 ifeq ($(HDF5), 1)
-	CFLAGS += -DARMA_USE_HDF5
-	LIBS += -lhdf5
+	CFLAGS += -DARMA_USE_HDF5 $(HDF5_CFLAGS)
+	LIBS += $(HDF5_LIBS)
 endif
 
 # Compilation targets
