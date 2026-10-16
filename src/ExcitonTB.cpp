@@ -3366,7 +3366,14 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         assembly.tick();
     }
        
-    HBS_ = HBS + HBS.t();
+    // Lower triangle from the upper one in place, as HBS + HBS.t() without the full-size temporaries
+    #pragma omp parallel for
+    for (arma::uword col = 0; col < HBS_.n_cols; ++col){
+        HBS_(col, col) = 2*std::real(HBS_(col, col));
+        for (arma::uword row = col + 1; row < HBS_.n_rows; ++row){
+            HBS_(row, col) = std::conj(HBS_(col, row));
+        }
+    }
     if (this->screeningMode_ == "q2d_atomic" && this->potential_ == "rpa") {
         for (arma::uword row = 0; row < HBS_.n_rows; ++row) {
             for (arma::uword col = 0; col < HBS_.n_cols; ++col) {
@@ -3402,8 +3409,9 @@ ResultTB* ExcitonTB::diagonalizeRaw(std::string method, int nstates){
     arma::cx_mat eigvec;
 
     if (method == "diag"){
-        // eig_sym sizes its workspace as N^2 in the 32-bit LAPACK integers
-        if (HBS.n_rows * HBS.n_rows > (arma::uword)std::numeric_limits<arma::blas_int>::max()){
+        // eig_sym (zheevd) sizes its real workspace as 1 + 5N + 2N^2 in the LAPACK integers
+        const arma::uword dim = HBS.n_rows;
+        if (2*dim*dim + 5*dim + 1 > (arma::uword)std::numeric_limits<arma::blas_int>::max()){
             throw std::invalid_argument("BSE dimension " + std::to_string(HBS.n_rows)
                                         + " is too large for method 'diag'. Use 'zheevr' with the number of states needed.");
         }
