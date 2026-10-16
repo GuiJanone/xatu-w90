@@ -52,6 +52,9 @@ int main(int argc, char* argv[]){
 
     // Extract information from parsed CLI options
     int nstates        = statesArg.getValue();
+    if (nstates < 0){
+        throw std::invalid_argument("-n must be positive, or 0 for all states.");
+    }
     int ncells         = dftArg.getValue();
     int electronNum    = w90Arg.getValue();
     int decimals       = precisionArg.getValue();
@@ -306,6 +309,13 @@ int main(int argc, char* argv[]){
     }
 
     bulkExciton.BShamiltonian();
+    // -n 0, or more states than the BSE has, means every state
+    if (nstates == 0 || (arma::uword)nstates > bulkExciton.HBS.n_rows) {
+        if (method == "davidson" || method == "sparse") {
+            throw std::invalid_argument("All states (-n 0 or -n above the BSE dimension) need -m diag or -m zheevr.");
+        }
+        nstates = bulkExciton.HBS.n_rows;
+    }
     if (!screeningFile.empty() && !screeningLoaded) {
         bulkExciton.saveScreening(screeningFile);
     }
