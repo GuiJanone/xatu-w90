@@ -1,7 +1,9 @@
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 subroutine skubo_w(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv,Rvec,R,B,hhop,shop,npointstotal,rkx, &
-rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,eigval_qp_stack)
+rky,rkz,fk_ex,e_ex,eigval_stack,eigvec_stack,eigval_qp_stack,nkmesh)
 implicit real*8 (a-h,o-z)
+! nkmesh: points of the full BZ mesh, which weights the BZ sums. It exceeds npointstotal
+! with a submesh, whose points keep the full-mesh spacing but cover only part of the BZ
 
 !out of subroutine arrays
 dimension Rvec(nR,3)
@@ -110,7 +112,7 @@ do ibz=1,npointstotal
   e(:) = eigval_qp_stack(:, ibz)
 
   !get strength for kubo SP
-  call get_kubo_intens(nv_ex,npointstotal,vcell,nbands,e,vme(ibz, :, :, :),nw,wp,sigma_w_sp,eta)
+  call get_kubo_intens(nv_ex,nkmesh,vcell,nbands,e,vme(ibz, :, :, :),nw,wp,sigma_w_sp,eta)
 
 end do
 
@@ -120,7 +122,7 @@ do nn=1,norb_ex_cut
   !save oscillator stregths
   do nj=1,3
     do njp=1,3
-      skubo_ex_int(nj,njp,nn)=pi/(dble(npointstotal)*vcell) &
+      skubo_ex_int(nj,njp,nn)=pi/(dble(nkmesh)*vcell) &
       *conjg(vme_ex(nj,nn,1))*vme_ex(njp,nn,1)/e_ex(nn)   !pick the correct order of operators
     end do
   end do

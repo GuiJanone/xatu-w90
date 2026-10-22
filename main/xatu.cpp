@@ -292,7 +292,7 @@ int main(int argc, char* argv[]){
             if (screeningMode != "q2d_atomic" && !screeningLoaded) {
                 std::cout << "Proceeding with computation of the permittivity matrix..." << std::endl;
                 if (screeningMode == "q2d_averaged") {
-                    bulkExciton.computeAveragedDielectricMatrix(bulkExciton.system->kpoints);
+                    bulkExciton.computeAveragedDielectricMatrix(bulkExciton.system->meshBZ);
                 }
                 else {
                     bulkExciton.compute_2D_DielectricMatrix();

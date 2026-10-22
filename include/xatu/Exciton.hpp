@@ -37,6 +37,7 @@ class Exciton {
         arma::imat basisStates_;
         arma::rowvec Q_;
         double cutoff_;
+        bool defaultCutoff_ = true; // cutoff_ not set by the user: scaled with the full mesh in initializeHamiltonian
         arma::cx_mat HBS_;
 
         // General Screening attributes

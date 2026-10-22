@@ -183,9 +183,9 @@ void Lattice::brillouinZoneMesh(int n){
 
 /**
  * Method to generate a kpoint mesh which is a subset of the full BZ mesh. 
- * @details If n is even, we substract one so that the mesh is symmetric under inversion.
- * The reduction factor specifies is used to create a mesh of the full BZ of factor*n points,
- * from which we extract the corresponding mesh for n points centered at Gamma.
+ * @details The reduction factor is used to create a mesh of the full BZ of factor*n points per axis
+ * (stored in meshBZ), from which we extract the n points per axis centered at Gamma. The submesh keeps
+ * the spacing of the full mesh, so BZ sums over it are weighted by 1/(factor*n)^ndim.
  * @param n Number of points along one axis.
  * @param factor Reduction factor of the mesh.
  * */

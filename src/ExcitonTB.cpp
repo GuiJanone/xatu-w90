@@ -107,6 +107,7 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     initializeExcitonAttributes(ncell, bands, parameters, Q);
     if (cfg.excitonInfo.cutoff > 0){
         this->cutoff_ = cfg.excitonInfo.cutoff;
+        this->defaultCutoff_ = false;
     }
 
     std::vector<arma::s64> valence, conduction;
@@ -1373,8 +1374,8 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
 
     int k_eff_index = system_->findEquivalentPointBZ(k_dif, ncell);
     int kQ_eff_index = system_->findEquivalentPointBZ(kQ_dif, ncell);
-    arma::rowvec k_eff = system_->kpoints.row(k_eff_index);
-    arma::rowvec kQ_eff = system_->kpoints.row(kQ_eff_index);
+    arma::rowvec k_eff = system_->meshBZ.row(k_eff_index);
+    arma::rowvec kQ_eff = system_->meshBZ.row(kQ_eff_index);
 
     arma::rowvec g = k_dif - k_eff;
 
@@ -1706,6 +1707,10 @@ void ExcitonTB::initializeHamiltonian(){
 
     this->excitonbasisdim_ = system->nk*valenceBands.n_elem*conductionBands.n_elem;
     this->totalCells_ = pow(ncell*system->factor, system->ndim);
+    // The default real-space cutoff follows the Born-von Karman supercell, which a submesh enlarges
+    if (this->defaultCutoff_){
+        this->cutoff_ = ncell*system->factor/2.5;
+    }
 
     std::cout << "Initializing basis for BSE... " << std::flush;
     initializeBasis();
@@ -2160,19 +2165,25 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
 
         arma::mat ReciprocalVectors = this->trunreciprocalLattice_;
         uint nGs = ReciprocalVectors.n_rows;
-        uint Ncells = this->ncell_;
+        uint Ncells = this->ncell_ * system->factor; // Points per axis of the full BZ mesh
         uint odd = Ncells % 2;
         uint nq = odd == 1 ? Ncells * (Ncells - odd) / 2 + (Ncells - odd) / 2 + 1 : (2 * Ncells - 1) + (Ncells - 1) * (Ncells - 2) / 2 + Ncells / 2 + 1; // Only half of the BZ
 
         std::cout << "\nNumber of G vectors included in the calculation of the screening: " << nGs << std::endl;
 
-        this->setq_points_list(system->kpoints); // The set of q points where the dielectric matrix is computed coincides with the BZ mesh
+        // The BSE needs W at q = k - k', which lies on the full Gamma-centred mesh even with a submesh or a shift
+        this->setq_points_list(system->meshBZ);
         uint Nqpoints = this->qpoints_list_.n_rows;
         arma::mat q_points(Nqpoints, 3, arma::fill::zeros);
 
-        uint Nktotal = system->nk;
+        uint Nktotal = Nqpoints;
 
         q_points = this->qpoints_list_; 
+        if (this->Chimatrix_.n_slices != Nqpoints){
+            this->Chimatrix_.zeros(nGs, nGs, Nqpoints);
+            this->epsilonmatrix_.zeros(nGs, nGs, Nqpoints);
+            this->Invepsilonmatrix_.zeros(nGs, nGs, Nqpoints);
+        }
         uint nq_count = 0;
 
         const bool is_q2d_legacy = this->screeningMode_ == "q2d_legacy";
@@ -2350,7 +2361,7 @@ void ExcitonTB::compute_2D_DielectricMatrix(){
                     double potentialg  = std::sqrt(coulomb_2D_FT(q + G)) * std::sqrt(coulomb_2D_FT(q + G2));
                     double potentialg2 = potentialg;
 
-                    double potentialnegativeG  = std::sqrt(coulomb_2D_FT(system->kpoints.row(negativeqindex) - G)) * std::sqrt(coulomb_2D_FT(system->kpoints.row(negativeqindex) - G2));
+                    double potentialnegativeG  = std::sqrt(coulomb_2D_FT(q_points.row(negativeqindex) - G)) * std::sqrt(coulomb_2D_FT(q_points.row(negativeqindex) - G2));
                     double potentialnegativeG2 = potentialnegativeG;
                     double kroneckerdelta = g == g2 ? 1 : 0;
 
@@ -2458,19 +2469,20 @@ void ExcitonTB::augment_2D_DielectricMatrix(double Gcutoff){
     
     if (this->mode == "reciprocalspace"){
        
-        uint Ncells = this->ncell_;
+        uint Ncells = this->ncell_ * system->factor; // Points per axis of the full BZ mesh
         uint odd = Ncells % 2;
         uint nq = odd == 1 ? Ncells * (Ncells - odd) / 2 + (Ncells - odd) / 2 + 1 : (2 * Ncells - 1) + (Ncells - 1) * (Ncells - 2) / 2 + Ncells / 2 + 1; // Only half of the BZ
                       
         std::cout << "Number of G vectors included in the calculation: " << nGs << std::endl;
         printReciprocalLattice();
 
-        this->setq_points_list(system->kpoints); // The set of q points where the dielectric matrix is computed coincides with the BZ mesh
+        // The BSE needs W at q = k - k', which lies on the full Gamma-centred mesh even with a submesh or a shift
+        this->setq_points_list(system->meshBZ);
         uint Nqpoints = this->qpoints_list_.n_rows;
         arma::mat q_points(Nqpoints, 3, arma::fill::zeros);
 
         uint nk_aux = this->nk_aux;
-        uint Nktotal = system->nk;
+        uint Nktotal = Nqpoints;
 
         q_points = this->qpoints_list_;     
         
@@ -2752,7 +2764,7 @@ void ExcitonTB::augment_2D_DielectricMatrix(double Gcutoff){
                     double potentialg  = std::sqrt(coulomb_2D_FT(q + G)) * std::sqrt(coulomb_2D_FT(q + G2));
                     double potentialg2 = potentialg;
 
-                    double potentialnegativeG  = std::sqrt(coulomb_2D_FT(system->kpoints.row(negativeqindex) - G)) * std::sqrt(coulomb_2D_FT(system->kpoints.row(negativeqindex) - G2));
+                    double potentialnegativeG  = std::sqrt(coulomb_2D_FT(q_points.row(negativeqindex) - G)) * std::sqrt(coulomb_2D_FT(q_points.row(negativeqindex) - G2));
                     double potentialnegativeG2 = potentialnegativeG;
                     
                     double kroneckerdelta = g == g2 ? 1 : 0;
@@ -3076,8 +3088,8 @@ void ExcitonTB::compute_ScreenedPotential_regularization(bool is_system_isotropi
 {
     std::cout << "\nComputing regularization for term W00(q = 0)... " << std::flush;
 
-    // Takes the k vector of the BZ for the exciton closest to the origin
-    arma::mat k_mat_aux = system->kpoints;
+    // Takes the smallest nonzero q of the full mesh, whose spacing the submesh keeps
+    arma::mat k_mat_aux = system->meshBZ;
     sortVectors(k_mat_aux);
     arma::rowvec q0 = this->percentage*k_mat_aux.row(1); 
 
@@ -3281,11 +3293,11 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
             }
         }
         else if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_averaged") {
-            // rpaFT indexes Wbar slices by BSE k point, so they must be exactly that mesh.
-            if (this->averagedWmatrix_.n_slices != system->kpoints.n_rows ||
+            // rpaFT indexes Wbar slices by q = k - k' on the full mesh, so they must be exactly that mesh.
+            if (this->averagedWmatrix_.n_slices != system->meshBZ.n_rows ||
                 this->averagedWmatrix_.n_rows != this->trunreciprocalLattice_.n_rows ||
-                !arma::approx_equal(this->qpoints_list_, system->kpoints, "absdiff", 0.0))
-                throw std::runtime_error("q2d_averaged BSE: averaged interaction missing or not on the BSE k mesh.");
+                !arma::approx_equal(this->qpoints_list_, system->meshBZ, "absdiff", 0.0))
+                throw std::runtime_error("q2d_averaged BSE: averaged interaction missing or not on the full q mesh.");
             std::cout << "Using q2d_averaged screened interaction Wbar in BSE." << std::endl;
             // Same head as q2d_atomic: 2 Re of the double z average of W at finite q0,
             // on the same interval that defines Wbar.
@@ -3477,7 +3489,7 @@ double ExcitonTB::pairDensityOfStates(double energy, double delta) const {
             };
         }
     }
-    dos /= (system->a * system->nk);
+    dos /= (system->a * totalCells);
 
     return dos;
 }
@@ -3847,7 +3859,7 @@ void ExcitonTB::printScreeningSummary() {
     }
 
     const arma::uword expectedQPoints = this->function_ == "exciton"
-                                            ? this->system_->kpoints.n_rows
+                                            ? this->system_->meshBZ.n_rows
                                             : (this->qpoints_list_.is_empty() ? 1 : this->qpoints_list_.n_rows);
     std::cout << "\nScreening mode: " << this->screeningMode_ << std::endl;
     std::cout << "Screening function: " << this->function_ << std::endl;
@@ -4298,7 +4310,8 @@ std::vector<std::pair<std::string, std::string>> ExcitonTB::screeningSignature()
         {"layers", decoupled ? arrayFingerprint(sameLayerOrbitals_) : "unused"},
         {"gauge", gauge_},
         {"scissor", number(scissor_)},
-        {"bse_kpoints", arrayFingerprint(system->kpoints)},
+        // The q mesh of the screening; the key keeps its old name so earlier files still match
+        {"bse_kpoints", arrayFingerprint(system->meshBZ)},
         {"aux_kpoints", arrayFingerprint(kpoints_aux_)},
         {"gvectors", arrayFingerprint(trunreciprocalLattice_)},
         {"basisdim", std::to_string(system->basisdim)},
@@ -4390,7 +4403,7 @@ bool ExcitonTB::loadScreening(const std::string& filename){
                                     "\nRemove the file, or point screening.file to a new one, to compute it again.");
     }
 
-    const arma::uword nq = system->kpoints.n_rows;
+    const arma::uword nq = system->meshBZ.n_rows;
     if (screeningMode_ == "q2d_atomic"){
         std::vector<arma::cx_mat> stack(nq);
         for (arma::cx_mat& W : stack){
@@ -4402,7 +4415,7 @@ bool ExcitonTB::loadScreening(const std::string& filename){
         ensureAtomicPlanes();
         ensureAuxiliaryKStates();
         computeAtomicRegularization();
-        setq_points_list(system->kpoints);
+        setq_points_list(system->meshBZ);
         screeningCache_.atomicW = std::move(stack);
         screeningCache_.atomicV.clear();
         screeningCache_.atomicReady = true;
@@ -4413,7 +4426,7 @@ bool ExcitonTB::loadScreening(const std::string& filename){
         bool ok = Invepsilonmatrix_.load(in, arma::arma_binary) && Invepsilonmatrix_.n_slices == nq;
         if (screeningMode_ == "q2d_averaged"){
             ok = ok && averagedWmatrix_.load(in, arma::arma_binary) && averagedWmatrix_.n_slices == nq;
-            setq_points_list(system->kpoints);
+            setq_points_list(system->meshBZ);
         }
         if (!ok){
             throw std::runtime_error("The screening file " + filename + " is truncated or corrupt.");

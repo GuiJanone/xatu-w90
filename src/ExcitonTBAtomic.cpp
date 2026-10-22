@@ -172,7 +172,8 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
 
 void ExcitonTB::buildAtomicWStack() {
     if (screeningCache_.atomicReady) return;
-    const arma::mat qs=system_->kpoints;
+    // q = k - k' of the BSE lies on the full Gamma-centred mesh, even with a submesh or a shift
+    const arma::mat qs=system_->meshBZ;
     setq_points_list(qs);
     // The bare kernel B comes free with the solve. Only the optional z-plane diagnostic reads
     // it, so it is kept only when that diagnostic was requested.
@@ -201,7 +202,7 @@ void ExcitonTB::computeAtomicRegularization() {
     if (percentage_==0) return;
     if (!std::isfinite(percentage_) || percentage_<0)
         throw std::invalid_argument("Atomic q=0 regularization requires nonnegative percentage.");
-    arma::mat ks=system_->kpoints;
+    arma::mat ks=system_->meshBZ;
     sortVectors(ks);
     if (ks.n_rows<2) throw std::invalid_argument("Atomic regularization needs at least two k points.");
     const arma::rowvec q0=percentage_*ks.row(1);
@@ -388,10 +389,10 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
     arma::rowvec k_dif = k - k2;
     int k_eff_index = system_->findEquivalentPointBZ(k_dif, ncell);
     if (k_eff_index < 0 || static_cast<size_t>(k_eff_index) >= screeningCache_.atomicW.size() ||
-        static_cast<arma::uword>(k_eff_index) >= system_->kpoints.n_rows) {
+        static_cast<arma::uword>(k_eff_index) >= system_->meshBZ.n_rows) {
         throw std::runtime_error("q2d_atomic BSE: invalid screening q index.");
     }
-    arma::rowvec k_eff = system_->kpoints.row(k_eff_index);
+    arma::rowvec k_eff = system_->meshBZ.row(k_eff_index);
     arma::rowvec g = k_dif - k_eff;
 
     if (this->Gc_exciton_ < 1E-6) {

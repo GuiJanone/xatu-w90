@@ -638,6 +638,9 @@ void ResultTB::writeAbsorptionSpectrum(){
     // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
     arma::vec eigval_ex = m_eigval;
 
+    // BZ sums are weighted by the full mesh: a submesh keeps its spacing but covers part of the BZ
+    int nkmesh = exciton->totalCells;
+
     if (nstates_ex < norb_ex){
         std::printf("Absorption from the lowest %d of %d BSE states: the excitonic spectrum is only valid below %.4f eV.\n",
                     nstates_ex, norb_ex, m_eigval.max());
@@ -646,7 +649,7 @@ void ResultTB::writeAbsorptionSpectrum(){
     skubo_w_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
              Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
              rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
-             eigval_qp.memptr());
+             eigval_qp.memptr(), &nkmesh);
 }
 
 /**

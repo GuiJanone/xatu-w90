@@ -87,6 +87,7 @@ template <typename T>
 void Exciton<T>::setCutoff(double cutoff){
     if(cutoff > 0){
         cutoff_ = cutoff;
+        defaultCutoff_ = false;
         if(cutoff > ncell){
             std::cout << "Warning: cutoff is higher than number of unit cells" << std::endl;
         }
