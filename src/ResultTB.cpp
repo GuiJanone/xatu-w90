@@ -352,52 +352,7 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
         R.row(i) = system->bravaisLattice.row(i);
     }
 
-    // arma::mat B = system->motif.cols(0, 2);
-    arma::mat extendedMotif = arma::zeros(system->basisdim, 3);
-    // arma::field<arma::cx_cube> nonConstRhop = system->Rhop;
-
-    // Full extendedMotif for off-diagonal elements
-    arma::Cube<double> extendedMotifFull(nR, norb * norb, 3, arma::fill::zeros); // Create a flattened version
-
-    if (!system->Rhop.empty()) {
-        std::cout << "Rhop is NOT empty! Filling extendedMotif with it..." << std::endl;
-
-        // Iterate over Rhop to populate extendedMotif
-        for (int iFock = 0; iFock < nR; iFock++) {
-            arma::cx_cube currentCube = system->Rhop(iFock); // Extract current cx_cube from Rhop
-
-            // Iterate over the 3 slices (components)
-            for (int slice = 0; slice < 3; slice++) {
-                arma::mat realPart = arma::real(currentCube.slice(slice)); // Extract real part of the slice
-
-                // Flatten the norb x norb matrix into norb * norb
-                for (int row = 0; row < norb; row++) {
-                    for (int col = 0; col < norb; col++) {
-                        int flattenedIndex = row * norb + col; // Flatten (row, col) into a 1D index
-                        extendedMotifFull(iFock, flattenedIndex, slice) = realPart(row, col);
-                    }
-                }
-            }
-        }
-    } else {
-        std::cout << "Rhop is empty! Extending motif with zeros..." << std::endl;
-        //--------------------original ExtendedMotif----------------//
-        int it = 0;
-        for (int i = 0; i < system->natoms; i++) {
-            arma::rowvec atom = system->motif.row(i).subvec(0, 2); // Extract XYZ coordinates
-            int species = system->motif.row(i)(3);
-            
-            for (int j = 0; j < system->orbitals(species); j++) {
-                // Fill the diagonal of the first slice of the cube matrix
-                int diagonalIndex = it * system->basisdim + it; // Calculate the flattened diagonal index
-                extendedMotifFull(0, diagonalIndex, 0) = atom(0); // X coordinate
-                extendedMotifFull(0, diagonalIndex, 1) = atom(1); // Y coordinate
-                extendedMotifFull(0, diagonalIndex, 2) = atom(2); // Z coordinate
-                it++;
-            }
-        }
-
-    }
+    arma::cx_cube positions = positionMatrices();
 
     arma::cx_cube hhop = system->hamiltonianMatrices;
     arma::cube shop(arma::size(hhop));
@@ -429,7 +384,7 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     int convert_to_au = 1;
 
     exciton_oscillator_strength_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
-             Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
+             Rvec.memptr(), R.memptr(), positions.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
              rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
              eigval_qp.memptr(), vme, vme_ex.memptr(), &convert_to_au);
 
@@ -566,53 +521,7 @@ void ResultTB::writeAbsorptionSpectrum(){
         R.row(i) = system->bravaisLattice.row(i);
     }
 
-    // standard extendendMotif for other inputs
-    // arma::mat extendedMotif = arma::zeros(system->basisdim, 3);
-
-    arma::field<arma::cx_cube> nonConstRhop = system->Rhop;
-
-    // Full extendedMotif for off-diagonal elements
-    arma::Cube<double> extendedMotifFull(nR, norb * norb, 3, arma::fill::zeros); // Create a flattened version
-
-    if (!system->Rhop.empty()) {
-        std::cout << "Rhop is NOT empty! Filling extendedMotif with it..." << std::endl;
-
-        // Iterate over Rhop to populate extendedMotif
-        for (int iFock = 0; iFock < nR; iFock++) {
-            arma::cx_cube currentCube = system->Rhop(iFock); // Extract current cx_cube from Rhop
-
-            // Iterate over the 3 slices (components)
-            for (int slice = 0; slice < 3; slice++) {
-                arma::mat realPart = arma::real(currentCube.slice(slice)); // Extract real part of the slice
-
-                // Flatten the norb x norb matrix into norb * norb
-                for (int row = 0; row < norb; row++) {
-                    for (int col = 0; col < norb; col++) {
-                        int flattenedIndex = row * norb + col; // Flatten (row, col) into a 1D index
-                        extendedMotifFull(iFock, flattenedIndex, slice) = realPart(row, col);
-                    }
-                }
-            }
-        }
-    } else {
-        std::cout << "Rhop is empty! Extending motif with zeros..." << std::endl;
-        //--------------------original ExtendedMotif----------------//
-        int it = 0;
-        for (int i = 0; i < system->natoms; i++) {
-            arma::rowvec atom = system->motif.row(i).subvec(0, 2); // Extract XYZ coordinates
-            int species = system->motif.row(i)(3);
-            
-            for (int j = 0; j < system->orbitals(species); j++) {
-                // Fill the diagonal of the first slice of the cube matrix
-                int diagonalIndex = it * system->basisdim + it; // Calculate the flattened diagonal index
-                extendedMotifFull(0, diagonalIndex, 0) = atom(0); // X coordinate
-                extendedMotifFull(0, diagonalIndex, 1) = atom(1); // Y coordinate
-                extendedMotifFull(0, diagonalIndex, 2) = atom(2); // Z coordinate
-                it++;
-            }
-        }
-
-    }
+    arma::cx_cube positions = positionMatrices();
 
     arma::cx_cube hhop = system->hamiltonianMatrices;
     arma::cube shop(arma::size(hhop));
@@ -647,7 +556,7 @@ void ResultTB::writeAbsorptionSpectrum(){
     }
 
     skubo_w_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
-             Rvec.memptr(), R.memptr(), extendedMotifFull.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
+             Rvec.memptr(), R.memptr(), positions.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
              rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
              eigval_qp.memptr(), &nkmesh);
 }
@@ -715,6 +624,47 @@ arma::cx_cube ResultTB::localOrbitalEigenvectors() const {
     }
 
     return eigvec;
+}
+
+/**
+ * Method to obtain the position matrices <alpha 0| r |alpha' R> in the layout of the Fortran optics routines.
+ * @details Cube (nR, norb*norb, 3) with the pair (alpha, alpha') flattened as alpha*norb + alpha'. They are
+ * read from the Wannier90 tb.dat when present, kept complex since spinor orbitals have complex elements.
+ * Otherwise only the orbital centres are known: the diagonal of R = 0 holds the motif positions.
+ * @return Position matrices.
+*/
+arma::cx_cube ResultTB::positionMatrices() const {
+
+    const int nR = system->unitCellList.n_rows;
+    const int norb = system->basisdim;
+    arma::cx_cube positions(nR, norb*norb, 3, arma::fill::zeros);
+
+    if (!system->Rhop.empty()){
+        for (int iR = 0; iR < nR; iR++){
+            for (int j = 0; j < 3; j++){
+                const arma::cx_mat& r = system->Rhop(iR).slice(j);
+                for (int a = 0; a < norb; a++){
+                    for (int b = 0; b < norb; b++){
+                        positions(iR, a*norb + b, j) = r(a, b);
+                    }
+                }
+            }
+        }
+        return positions;
+    }
+
+    int it = 0;
+    for (int i = 0; i < system->natoms; i++){
+        const arma::rowvec atom = system->motif.row(i).subvec(0, 2);
+        const int species = system->motif.row(i)(3);
+        for (int o = 0; o < system->orbitals(species); o++){
+            for (int j = 0; j < 3; j++){
+                positions(0, it*norb + it, j) = atom(j);
+            }
+            it++;
+        }
+    }
+    return positions;
 }
 
 arma::cx_vec ResultTB::addExponential(arma::cx_vec& coefs, const arma::rowvec& cell){

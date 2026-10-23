@@ -16,8 +16,9 @@ dimension rkz(npointstotal)
 dimension fk_ex(norb_ex,nstates_ex) ! columns are the computed states, possibly fewer than norb_ex
 dimension e_ex(nstates_ex)
 ! dimension B(norb,3)
-dimension B(nR, norb*norb, 3)
+dimension B(nR, norb*norb, 3) ! position matrices <alpha 0|r|alpha' R>, complex for spinor orbitals
 dimension rhop(3,nR,norb,norb)
+complex*16 B, rhop
 dimension eigval_stack(nv_ex + nc_ex,npointstotal) ! eigenvalues of H, for the velocities
 dimension eigval_qp_stack(nv_ex + nc_ex,npointstotal) ! with the scissor, for the transition energies
 dimension eigvec_stack(norb,nv_ex + nc_ex,npointstotal)
@@ -256,6 +257,7 @@ subroutine exciton_oscillator_strength(nR,norb,norb_ex,nstates_ex,nv_ex,nc_ex,nv
   dimension e_ex(nstates_ex)
   dimension B(nR, norb*norb, 3)
   dimension rhop(3,nR,norb,norb)
+  complex*16 B, rhop
   dimension eigval_stack(nv_ex + nc_ex,npointstotal) ! eigenvalues of H, for the velocities
   dimension eigval_qp_stack(nv_ex + nc_ex,npointstotal) ! with the scissor
   dimension eigvec_stack(norb,nv_ex + nc_ex,npointstotal)
@@ -513,7 +515,7 @@ dimension Rvec(nR,3), rhop(3,nR,norb,norb)
 dimension shop(norb,norb,nR),hhop(norb,norb,nR)
 dimension sderhop(3,nR,norb,norb),hderhop(3,nR,norb,norb)
 
-complex*16 hhop
+complex*16 hhop, rhop
 complex*16 hderhop,sderhop
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 hderhop=0.0d0
@@ -568,7 +570,7 @@ dimension hderkernel(3,norb,norb)
 dimension akernel(3,norb,norb)
 dimension pgaugekernel(3,norb,norb)
 
-complex*16 hhop
+complex*16 hhop, rhop
 complex*16 hderhop,sderhop
 complex*16 phase,factor,hkernel,skernel
 complex*16 sderkernel,hderkernel,akernel
