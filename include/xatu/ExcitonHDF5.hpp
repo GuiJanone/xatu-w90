@@ -33,6 +33,8 @@ struct HDF5ExportOptions {
     int compression = 4;
     // Decimals used to group degenerate states (same criterion as the printed table)
     int precision = 6;
+    // Photoluminescence (-x), stored in /photoluminescence when given
+    const PLResult* photoluminescence = nullptr;
     // Provenance, stored as attributes
     std::string method;
     std::string systemFile;

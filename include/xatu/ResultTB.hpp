@@ -29,6 +29,28 @@ namespace xatu {
 
 class ExcitonTB;
 
+// Settings of the photoluminescence spectrum, from the pl.* keys of the exciton file.
+struct PLSettings {
+    arma::rowvec direction = {0., 0., 1.};  // Detection axis, pointing from the layer to the detector
+    double temperature = 4.0;               // K: Boltzmann populations of the excitons
+    double broadening = 0.005;              // eV: half width of the Lorentzian lines
+    double na = 0.0;                        // Numerical aperture of the collecting objective (vacuum)
+    arma::vec window;                       // emin, emax (eV), number of points; empty: around the lowest exciton
+};
+
+// Radiative recombination of the Q = 0 excitons of a 2D crystal in vacuum and its photoluminescence.
+// Polarization j of the analyzer: u1, u2, (u1 + i u2)/sqrt(2), (u1 - i u2)/sqrt(2).
+struct PLResult {
+    PLSettings settings;
+    arma::cx_mat P;              // (nstates, 3) <0|v|X>, atomic units of velocity
+    arma::vec gamma0;            // (nstates) radiative rate at Q = 0, 1/ps
+    arma::vec population;        // (nstates) Boltzmann occupation relative to the lowest exciton
+    arma::cx_mat polarizations;  // (4, 3) analyzer vectors
+    arma::mat lines;             // (nstates, 4) emitted photons per time, solid angle and area, 1/(ps sr nm^2)
+    arma::vec energies;          // (npoints) eV
+    arma::mat spectrum;          // (npoints, 4) lines broadened, 1/(ps sr nm^2 eV)
+};
+
 class ResultTB : public Result<SystemTB> {
 
     public:
@@ -46,13 +68,15 @@ class ResultTB : public Result<SystemTB> {
         arma::mat velocity(int);
         arma::cx_vec velocitySingleParticle(int, int, int, std::string);
         arma::cx_mat excitonOscillatorStrength();
+        PLResult photoluminescence(const PLSettings&);
         arma::cube layerCharacter(int nstates);
         double realSpaceWavefunction(const arma::cx_vec&, int, int,
                                      const arma::rowvec&, const arma::rowvec&);
 
         // Output and plotting
         void writeRealspaceAmplitude(const arma::cx_vec&, int, const arma::rowvec&, FILE*, int ncells = 3);
-        void writeAbsorptionSpectrum();        
+        void writeAbsorptionSpectrum();
+        void writePhotoluminescence(const PLResult&, FILE* spectrum, FILE* states) const;
         void writeLayerCharacter(int nstates, FILE*);
         
     private:

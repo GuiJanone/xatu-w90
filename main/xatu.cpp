@@ -29,6 +29,7 @@ int main(int argc, char* argv[]){
     TCLAP::ValueArg<int>    dftArg("d", "dft", "Indicates that the system file is a .outp CRYSTAL file.", false, -1, "No. Fock matrices", cmd);
     TCLAP::ValueArg<int>    w90Arg("w", "w90", "Indicates that the system file is a tb.dat Wannier90 file.", false, -1, "No. electrons  ", cmd);
     TCLAP::SwitchArg        absorptionArg("a", "absorption", "Computes the absorption spectrum.", cmd, false);
+    TCLAP::SwitchArg        plArg("x", "pl", "Compute the photoluminescence of the Q = 0 excitons of a 2D crystal: spectrum in <label>.pl, radiative rates in <label>.pl_states (or in <label>.h5 with -H). Settings in the pl.* keys of the exciton file.", cmd, false);
     TCLAP::ValueArg<std::string> formatArg("f", "format", "Format of the input system file.", false, "model", "model or hdf5", cmd);
 
     TCLAP::AnyOf         outputOptions;
@@ -351,6 +352,24 @@ int main(int argc, char* argv[]){
 
     // --------------------------- Output ---------------------------
     bool writeHDF5 = hdf5Arg.isSet();
+
+    std::unique_ptr<xatu::PLResult> pl;
+    if (plArg.isSet()){
+        if (bulkExciton.system->ndim != 2 || arma::norm(bulkExciton.Q) > 1E-10){
+            std::cout << "Warning: -x needs a 2D crystal and Q = 0 excitons (a 3D crystal forms polaritons instead of "
+                         "decaying radiatively). Skipping the photoluminescence." << std::endl;
+        }
+        else {
+            const auto& info = excitonConfig->excitonInfo;
+            pl = std::make_unique<xatu::PLResult>(results->photoluminescence(
+                     {info.plDirection, info.plTemperature, info.plBroadening, info.plNA, info.plEnergy}));
+            if (results->eigval.n_elem < bulkExciton.excitonbasisdim){
+                std::printf("Photoluminescence from the lowest %d of %d BSE states: valid below %.4f eV.\n",
+                            (int)results->eigval.n_elem, (int)bulkExciton.excitonbasisdim, results->eigval.max());
+            }
+        }
+    }
+
     if(writeHDF5){
         xatu::HDF5ExportOptions h5options;
         h5options.filename    = output + ".h5";
@@ -363,6 +382,7 @@ int main(int argc, char* argv[]){
         h5options.ncellsRSWF  = ncellsRSWF;
         h5options.compression = compressionArg.getValue();
         h5options.precision   = decimals;
+        h5options.photoluminescence = pl.get();
         h5options.method      = method;
         h5options.systemFile  = systemArg.getValue();
         h5options.excitonFile = excitonArg.getValue();
@@ -436,6 +456,18 @@ int main(int argc, char* argv[]){
     if(writeAbs){
         std::cout << "Writing absorption spectrum fo file... " << std::endl;
         results->writeAbsorptionSpectrum();
+    }
+
+    if (pl && !writeHDF5){
+        std::string filename_pl = output + ".pl", filename_states = output + ".pl_states";
+        FILE* textfile_pl = fopen(filename_pl.c_str(), "w");
+        FILE* textfile_states = fopen(filename_states.c_str(), "w");
+
+        std::cout << "Writing photoluminescence to files: " << filename_pl << ", " << filename_states << std::endl;
+        results->writePhotoluminescence(*pl, textfile_pl, textfile_states);
+
+        fclose(textfile_pl);
+        fclose(textfile_states);
     }
 
     bool writeSpin = spinArg.isSet() && !writeHDF5;

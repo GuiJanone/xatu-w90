@@ -157,6 +157,11 @@ void writeMatrix(const Archive& a, hid_t loc, const std::string& name, const arm
     writeDataset(a, loc, name, H5T_NATIVE_DOUBLE, {m.n_rows, m.n_cols}, t.memptr());
 }
 
+void writeMatrix(const Archive& a, hid_t loc, const std::string& name, const arma::cx_mat& m){
+    arma::cx_mat t = m.st();
+    writeDataset(a, loc, name, a.complexType, {m.n_rows, m.n_cols}, t.memptr());
+}
+
 void writeMatrix(const Archive& a, hid_t loc, const std::string& name, const arma::imat& m){
     arma::imat t = m.t();
     writeDataset(a, loc, name, H5T_NATIVE_INT64, {m.n_rows, m.n_cols}, t.memptr());
@@ -243,6 +248,8 @@ std::string timestamp(){
  *   /summary           energies, degeneracy groups [, spin] of all written states
  *   /excitons/<NNNN>   one group per state, 1-based and ordered by energy: eigval [, state,
  *                      kwf, rswf, spin]
+ *   /photoluminescence with -x: P, rates, populations, line intensities and spectrum of all
+ *                      computed states, see PLResult
  * @param exciton Exciton object after diagonalization.
  * @param results Results of the diagonalization.
  * @param config Exciton configuration the calculation was run with.
@@ -485,6 +492,26 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
         writeMatrix(archive, summary, "spin", spinTable);
         H5Id spin(H5Dopen2(summary, "spin", H5P_DEFAULT), H5Dclose, "reopen 'spin'");
         attribute(archive, spin, "columns", "total, hole, electron (S_z)");
+    }
+
+    if (options.photoluminescence){
+        const PLResult& pl = *options.photoluminescence;
+        H5Id group = createGroup(root, "photoluminescence");
+        attribute(archive, group, "direction", toDoubles(pl.settings.direction));
+        attribute(archive, group, "temperature_K", pl.settings.temperature);
+        attribute(archive, group, "broadening_eV", pl.settings.broadening);
+        attribute(archive, group, "numerical_aperture", pl.settings.na);
+        attribute(archive, group, "units", "P: atomic units of velocity; gamma0: 1/ps; lines: photons/(ps sr nm^2); "
+                                           "spectrum: photons/(ps sr nm^2 eV); energies: eV");
+        attribute(archive, group, "polarizations", "rows of 'polarizations': u1, u2, (u1 + i u2)/sqrt2, (u1 - i u2)/sqrt2; "
+                                                   "columns 'lines' and 'spectrum' follow them");
+        writeMatrix(archive, group, "P", pl.P);
+        writeVector(archive, group, "gamma0", pl.gamma0);
+        writeVector(archive, group, "population", pl.population);
+        writeMatrix(archive, group, "polarizations", pl.polarizations);
+        writeMatrix(archive, group, "lines", pl.lines);
+        writeVector(archive, group, "energies", pl.energies);
+        writeMatrix(archive, group, "spectrum", pl.spectrum);
     }
 
     check(H5Fflush(archive.file, H5F_SCOPE_GLOBAL), "flush archive");

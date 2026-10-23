@@ -64,6 +64,13 @@ class ExcitonConfiguration : public ConfigurationBase{
         arma::vec layerZcuts = {};
         // File with the screening of a previous run (rpa only): read if it exists, else written.
         std::string screeningFile;
+        // Photoluminescence (-x): detection axis, temperature (K), Lorentzian half width (eV),
+        // numerical aperture, and energy window (emin emax npoints; empty: around the lowest exciton).
+        arma::rowvec plDirection = {0., 0., 1.};
+        double plTemperature = 4.0;
+        double plBroadening = 0.005;
+        double plNA = 0.0;
+        arma::vec plEnergy = {};
     };
 
     public:

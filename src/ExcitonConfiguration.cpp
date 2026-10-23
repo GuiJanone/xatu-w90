@@ -129,6 +129,21 @@ void ExcitonConfiguration::parseContent(){
             std::istringstream line(content[0]);
             line >> excitonInfo.screeningFile;
         }
+        else if(arg == "pl.direction"){
+            excitonInfo.plDirection = arma::rowvec(parseLine<double>(content[0]));
+        }
+        else if(arg == "pl.temperature"){
+            excitonInfo.plTemperature = parseScalar<double>(content[0]);
+        }
+        else if(arg == "pl.broadening"){
+            excitonInfo.plBroadening = parseScalar<double>(content[0]);
+        }
+        else if(arg == "pl.na"){
+            excitonInfo.plNA = parseScalar<double>(content[0]);
+        }
+        else if(arg == "pl.energy"){
+            excitonInfo.plEnergy = arma::vec(parseLine<double>(content[0]));
+        }
         else{    
             std::cout << "Unexpected argument: " << arg << ", skipping block..." << std::endl;
         }
@@ -191,6 +206,19 @@ void ExcitonConfiguration::checkContentCoherence(){
     }
     if (excitonInfo.Gc_ReciprocalVectors < 0){
         throw std::invalid_argument("Gcutoff must be a positive number");
+    }
+    if (excitonInfo.plDirection.n_elem != 3 || arma::norm(excitonInfo.plDirection) < 1E-10){
+        throw std::invalid_argument("'pl.direction' must be a nonzero 3d vector.");
+    }
+    if (excitonInfo.plTemperature <= 0 || excitonInfo.plBroadening <= 0){
+        throw std::invalid_argument("'pl.temperature' and 'pl.broadening' must be positive.");
+    }
+    if (excitonInfo.plNA < 0 || excitonInfo.plNA >= 1){
+        throw std::invalid_argument("'pl.na' must be in [0, 1): the numerical aperture of an objective in vacuum.");
+    }
+    if (!excitonInfo.plEnergy.is_empty() &&
+        (excitonInfo.plEnergy.n_elem != 3 || excitonInfo.plEnergy(0) >= excitonInfo.plEnergy(1) || excitonInfo.plEnergy(2) < 2)){
+        throw std::invalid_argument("'pl.energy' must be 'emin emax npoints', with emin < emax and at least 2 points.");
     }
 };
 

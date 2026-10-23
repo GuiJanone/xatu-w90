@@ -393,6 +393,85 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
 }
 
 /**
+ * Method to compute the radiative recombination of the excitons and the photoluminescence spectrum.
+ * @details Q = 0 excitons of a 2D crystal in vacuum (documentation: methods/photoluminescence): the exciton
+ * matrix element P = <0|v|X> of the velocity, which couples to light also with non-local Hamiltonians,
+ * gives the rate Gamma_0 = e^2 (|Px|^2 + |Py|^2)/(eps0 c N_k A_uc E) and the photons emitted per
+ * time, solid angle and area along q with polarization e, n E |e*.P|^2 e^2/(8 pi^2 eps0 hbar^2 c^3 N_k A_uc).
+ * Each exciton has the Boltzmann occupation n relative to the lowest one. The detection axis and its
+ * analyzer define the polarizations; with a numerical aperture, the rays of the collection cone are averaged,
+ * each split into its s and p fields, which the objective maps onto the azimuthal and radial directions of
+ * its pupil. P is used as computed: in a spinless model the bright singlet carries an extra factor 2.
+ * @param settings Detection geometry, temperature, broadening and energy window.
+ * @return Rates, line intensities and spectra.
+ */
+PLResult ResultTB::photoluminescence(const PLSettings& settings){
+
+    const double alpha = 1/137.035999084, hartree = 27.211386245988, bohr = 0.529177210903;  // eV, Angstrom
+    const double perPs = 1/2.4188843265857e-5;        // atomic unit of rate in 1/ps
+    const double perNm2 = 100/(bohr*bohr);            // 1/bohr^2 in 1/nm^2
+    const double kB = 8.617333262e-5;                 // eV/K
+    const std::complex<double> imag(0, 1);
+
+    PLResult pl;
+    pl.settings = settings;
+    pl.P = excitonOscillatorStrength().st();
+    const arma::vec E = m_eigval;
+    const arma::vec Eh = E/hartree;
+    const double area = exciton->totalCells*system->unitCellArea/(bohr*bohr);  // N_k A_uc, bohr^2
+
+    pl.gamma0 = 4*PI*alpha*(arma::square(arma::abs(pl.P.col(0))) + arma::square(arma::abs(pl.P.col(1))))/(area*Eh)*perPs;
+    pl.population = arma::exp(-(E - E.min())/(kB*settings.temperature));
+
+    // Analyzer: u1 in plane (along x at normal detection), u2 completing the transverse basis
+    const arma::rowvec d = arma::normalise(settings.direction), z = {0., 0., 1.};
+    const arma::rowvec u1 = arma::norm(arma::cross(z, d)) < 1E-8 ? arma::rowvec{1., 0., 0.} : arma::normalise(arma::cross(z, d));
+    const arma::rowvec u2 = arma::cross(d, u1);
+    pl.polarizations = arma::cx_mat(4, 3);
+    pl.polarizations.row(0) = arma::conv_to<arma::cx_rowvec>::from(u1);
+    pl.polarizations.row(1) = arma::conv_to<arma::cx_rowvec>::from(u2);
+    pl.polarizations.row(2) = (pl.polarizations.row(0) + imag*pl.polarizations.row(1))/std::sqrt(2.);
+    pl.polarizations.row(3) = (pl.polarizations.row(0) - imag*pl.polarizations.row(1))/std::sqrt(2.);
+
+    // Collection cone: rings of equal solid angle around d, uniform in azimuth
+    const int nrings = settings.na > 0 ? 32 : 1, nazimuths = settings.na > 0 ? 32 : 1;
+    const double cosmax = std::sqrt(1 - settings.na*settings.na);
+    arma::mat weight(E.n_elem, 4, arma::fill::zeros);
+    for (int ir = 0; ir < nrings; ir++){
+        const double c = settings.na > 0 ? 1 - (ir + 0.5)*(1 - cosmax)/nrings : 1, sn = std::sqrt(1 - c*c);
+        for (int ia = 0; ia < nazimuths; ia++){
+            const double phi = 2*PI*ia/nazimuths;
+            const arma::rowvec radial = std::cos(phi)*u1 + std::sin(phi)*u2;
+            const arma::rowvec q = c*d + sn*radial;
+            const arma::rowvec es = std::cos(phi)*u2 - std::sin(phi)*u1;  // s: normal to the plane of d and q
+            const arma::rowvec ep = arma::cross(es, q);                    // p: in that plane, transverse to q
+            const arma::cx_vec fieldS = pl.P*es.t(), fieldP = pl.P*ep.t();
+            for (int j = 0; j < 4; j++){
+                const arma::cx_rowvec u = pl.polarizations.row(j);
+                const std::complex<double> us = arma::cdot(u, arma::conv_to<arma::cx_rowvec>::from(es));
+                const std::complex<double> ur = arma::cdot(u, arma::conv_to<arma::cx_rowvec>::from(radial));
+                weight.col(j) += arma::square(arma::abs(us*fieldS + ur*fieldP));
+            }
+        }
+    }
+    weight /= nrings*nazimuths;
+
+    pl.lines = weight.each_col() % (pl.population % Eh);
+    pl.lines *= std::pow(alpha, 3)/(2*PI*area)*perPs*perNm2;
+
+    const arma::vec window = settings.window.is_empty() ? arma::vec{E.min() - 0.1, E.min() + 0.4, 2001} : settings.window;
+    pl.energies = arma::linspace(window(0), window(1), (arma::uword)window(2));
+    const double eta = settings.broadening;
+    arma::mat lorentzian(pl.energies.n_elem, E.n_elem);
+    for (arma::uword s = 0; s < E.n_elem; s++){
+        lorentzian.col(s) = (eta/PI)/(arma::square(pl.energies - E(s)) + eta*eta);
+    }
+    pl.spectrum = lorentzian*pl.lines;
+
+    return pl;
+}
+
+/**
  * Method to compute the real-space amplitude of an exciton state (not necessarily an eigenstate).
  * @details Used by writeRealSpaceAmplitude to write the probability density over several unit cells.
  * @param BSEcoefs State whose real-space amplitude we want to obtain.
@@ -559,6 +638,58 @@ void ResultTB::writeAbsorptionSpectrum(){
              Rvec.memptr(), R.memptr(), positions.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
              rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
              eigval_qp.memptr(), &nkmesh);
+}
+
+/**
+ * Writes the photoluminescence spectrum and the radiative properties of each exciton.
+ * @param pl Result of photoluminescence.
+ * @param spectrum File for the spectrum: energy and the intensity for the four analyzer polarizations.
+ * @param states File for the states: energy, population, P, Gamma_0, tau_0 and line intensities.
+ * @return void
+ */
+void ResultTB::writePhotoluminescence(const PLResult& pl, FILE* spectrum, FILE* states) const {
+
+    const PLSettings& st = pl.settings;
+    auto vector = [](const arma::cx_rowvec& u){
+        std::string out;
+        for (const auto& x : u){
+            char buffer[48];
+            std::snprintf(buffer, sizeof(buffer), std::imag(x) == 0 ? " %.4f" : " %.4f%+.4fi", std::real(x), std::imag(x));
+            out += buffer;
+        }
+        return out;
+    };
+    auto header = [&](FILE* f){
+        std::fprintf(f, "# Q = 0 excitons, 2D crystal in vacuum; Boltzmann populations relative to the lowest exciton\n");
+        std::fprintf(f, "# detection axis %.4f %.4f %.4f, NA %.3f, T %.2f K, Lorentzian half width %.4f eV\n",
+                     st.direction(0), st.direction(1), st.direction(2), st.na, st.temperature, st.broadening);
+        for (int j = 0; j < 4; j++){
+            std::fprintf(f, "# polarization %d:%s\n", j + 1, vector(pl.polarizations.row(j)).c_str());
+        }
+    };
+
+    header(spectrum);
+    std::fprintf(spectrum, "# energy (eV), intensity for polarizations 1-4 (photons / (ps sr nm^2 eV))\n");
+    for (arma::uword i = 0; i < pl.energies.n_elem; i++){
+        std::fprintf(spectrum, "%.6f %.6e %.6e %.6e %.6e\n", pl.energies(i),
+                     pl.spectrum(i, 0), pl.spectrum(i, 1), pl.spectrum(i, 2), pl.spectrum(i, 3));
+    }
+
+    header(states);
+    std::fprintf(states, "# P = <0|v|X> in atomic units, as computed (a spinless model has an extra factor 2 in |P|^2 for singlets)\n");
+    std::fprintf(states, "# state, energy (eV), population, Re Px, Im Px, Re Py, Im Py, Re Pz, Im Pz, Gamma_0 (1/ps), tau_0 (ps), "
+                         "line intensity for polarizations 1-4 (photons / (ps sr nm^2))\n");
+    for (arma::uword s = 0; s < pl.P.n_rows; s++){
+        std::fprintf(states, "%d %.6f %.6e", (int)s + 1, eigval(s), pl.population(s));
+        for (int j = 0; j < 3; j++){
+            std::fprintf(states, " %.6e %.6e", std::real(pl.P(s, j)), std::imag(pl.P(s, j)));
+        }
+        std::fprintf(states, " %.6e %.6e", pl.gamma0(s), 1/pl.gamma0(s));
+        for (int j = 0; j < 4; j++){
+            std::fprintf(states, " %.6e", pl.lines(s, j));
+        }
+        std::fprintf(states, "\n");
+    }
 }
 
 /**
