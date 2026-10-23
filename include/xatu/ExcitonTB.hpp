@@ -148,6 +148,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::mat kpoints_aux_; // Auxiliar coarser BZ mesh to compute the dielectric function
         arma::mat qpoints_list_;
         arma::mat trunreciprocalLattice_;
+        // G vectors long enough to reach every image k - k' + G inside the exciton cutoff (coulomb, keldysh)
+        arma::mat imageGVectors_;
 
         // Internals for dielectric fucntion
         arma::mat eigvalkStack_, eigvalkqStack_;

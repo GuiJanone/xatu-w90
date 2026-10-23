@@ -1384,23 +1384,22 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
         g = null_vector;
     }
 
-    if (potential == "coulomb"){
-        for(int ig = 0; ig < nGs; ig++){
-            arma::rowvec G = reciprocalVectors.row(ig);
+    if (potential == "coulomb" || potential == "keldysh"){
+        // Sum over the images k - k2 + G inside the sphere |k - k2 + G| < Gc, the same set for every q equivalent
+        // to k - k2, so the cutoff respects the lattice symmetry. With Gc = 0, the shortest images, averaged if tied.
+        const arma::mat images = imageGVectors_.each_row() + k_dif;
+        const arma::vec lengths = arma::sqrt(arma::sum(arma::square(images), 1));
+        const double radius = (this->Gc_exciton_ < 1E-6 ? lengths.min() : this->Gc_exciton_) + 1E-5;
+        const arma::uvec inside = arma::find(lengths < radius);
+        const double weight = this->Gc_exciton_ < 1E-6 ? 1.0/inside.n_elem : 1.0;
+        for (arma::uword ig : inside){
+            arma::rowvec G = imageGVectors_.row(ig);
 
             Ic = blochCoherenceFactor(coefsK2Q, coefsKQ, kQ, k2Q, G);
             Iv = blochCoherenceFactor(coefsK2, coefsK, k, k2, G);
 
-            term += conj(Ic)*this->coulomb_2D_FT(k - k2 + G)*Iv;
-        }
-    } else if (potential == "keldysh"){
-        for(int ig = 0; ig < nGs; ig++){
-            auto G = reciprocalVectors.row(ig);
-
-            Ic = blochCoherenceFactor(coefsK2Q, coefsKQ, kQ, k2Q, G);
-            Iv = blochCoherenceFactor(coefsK2, coefsK, k, k2, G);
-
-            term += conj(Ic)*this->keldyshFT(k - k2 + G)*Iv;
+            double V = potential == "coulomb" ? this->coulomb_2D_FT(k - k2 + G) : this->keldyshFT(k - k2 + G);
+            term += weight*conj(Ic)*V*Iv;
         }
     } else if (potential == "rpa"){
         // rpaFT() takes G,G'-only interactions. q2d_atomic stores W with composite
@@ -3308,6 +3307,12 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         else {
             this->compute_ScreenedPotential_regularization(this->isotropic);
         }
+    }
+    if (this->mode == "reciprocalspace"){
+        // |k - k'| < qmax, also with a shift or a submesh. An image k - k' + G inside the cutoff, or the
+        // shortest one, has |G| < Gc + 2 qmax
+        const double qmax = 2*arma::max(arma::sqrt(arma::sum(arma::square(system->meshBZ), 1))) + arma::norm(this->Q);
+        this->imageGVectors_ = system_->truncateReciprocalSupercell(this->Gc_exciton_ + 2*qmax);
     }
     HBS_ = arma::zeros<cx_mat>(basisDimBSE, basisDimBSE);
     
