@@ -186,20 +186,19 @@ void ExcitonConfiguration::checkContentCoherence(){
     };
 
     bool potentialFound = false;
-    bool exchangePotentialFound = false;
     for (auto potential : supportedPotentials){
         if(excitonInfo.potential == potential){
             potentialFound = true;
-        }
-        if(excitonInfo.exchange && excitonInfo.exchangePotential == potential){
-            exchangePotentialFound = true;
         }
     }
     if (!potentialFound){
         throw std::invalid_argument("Specified 'potential' not supported. Use 'keldysh', 'coulomb' or 'rpa'");
     }
-    if (excitonInfo.exchange && !exchangePotentialFound){
-        throw std::invalid_argument("Specified 'exchange.potential' not supported. Use 'keldysh', 'coulomb' or 'rpa'");
+    // The exchange term comes from the Hartree potential and uses the bare interaction; the RPA
+    // screening would include the BSE transitions themselves, so there is no 'rpa' exchange.
+    if (excitonInfo.exchange && excitonInfo.exchangePotential != "keldysh" && excitonInfo.exchangePotential != "coulomb"){
+        throw std::invalid_argument("Specified 'exchange.potential' not supported. Use 'coulomb' (bare, required with "
+                                    "rpa screening) or 'keldysh'.");
     }
     if (excitonInfo.mode != "realspace" && excitonInfo.mode != "reciprocalspace"){
         throw std::invalid_argument("Invalid mode. Use 'realspace' or 'reciprocalspace'");

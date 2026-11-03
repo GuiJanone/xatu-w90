@@ -204,19 +204,33 @@ void ExcitonTB::printLayers() const {
 }
 
 /*
- * Method to verify if the chosen potential was 'rpa' while a screening file was provided or not
+ * Method to verify that the potentials agree with the screening file.
+ * @details The rpa potential needs a screening file, and an exciton calculation with a screening file
+ * needs the rpa potential in the direct term. The exchange term then uses the bare interaction
+ * (exchange.potential coulomb): screening it with the same RPA would include the BSE transitions both
+ * explicitly and through W. The slab-averaged modes have no bare exchange kernel yet.
  * @return void
 */
 void ExcitonTB::verifypotential(){
-    if ((this->potential_ == "rpa" || this->exchangePotential_ == "rpa") && this->isscreeningset == false) {
+    if (this->potential_ == "rpa" && this->isscreeningset == false) {
         std::cout << "To use the rpa potential, a screening configuration file must be provided." << std::endl;
         exit(1);
     }
 
-    if ((this->potential_ != "rpa" || (this->exchangePotential_ != "rpa" && this->exchange)) && this->isscreeningset == true && this->function_ == "exciton") {
-        // continueprompt("You have provided a screening file, yet you have not chosen the rpa potential.\nDo you wish to continue?[y/n]\n");
-        std::cout << "You have provided a screening file, yet you have not chosen the rpa potential." << std::endl;
-        exit(1);
+    if (this->isscreeningset == true && this->function_ == "exciton") {
+        if (this->potential_ != "rpa") {
+            std::cout << "You have provided a screening file, yet you have not chosen the rpa potential." << std::endl;
+            exit(1);
+        }
+        if (this->exchange && this->exchangePotential_ != "coulomb") {
+            std::cout << "With rpa screening the exchange term uses the bare interaction: set exchange.potential coulomb." << std::endl;
+            exit(1);
+        }
+        if (this->exchange && (this->screeningMode_ == "q2d_averaged" || this->screeningMode_ == "q2d_legacy")) {
+            std::cout << "The exchange term is not implemented for screening.mode " << this->screeningMode_
+                      << ": it needs the bare interaction averaged over the slab. Use 2d or q2d_atomic." << std::endl;
+            exit(1);
+        }
     }
 }
 
@@ -1385,14 +1399,8 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
     }
 
     if (potential == "coulomb" || potential == "keldysh"){
-        // Sum over the images k - k2 + G inside the sphere |k - k2 + G| < Gc, the same set for every q equivalent
-        // to k - k2, so the cutoff respects the lattice symmetry. With Gc = 0, the shortest images, averaged if tied.
-        const arma::mat images = imageGVectors_.each_row() + k_dif;
-        const arma::vec lengths = arma::sqrt(arma::sum(arma::square(images), 1));
-        const double radius = (this->Gc_exciton_ < 1E-6 ? lengths.min() : this->Gc_exciton_) + 1E-5;
-        const arma::uvec inside = arma::find(lengths < radius);
-        const double weight = this->Gc_exciton_ < 1E-6 ? 1.0/inside.n_elem : 1.0;
-        for (arma::uword ig : inside){
+        double weight;
+        for (arma::uword ig : transferImages(k_dif, weight)){
             arma::rowvec G = imageGVectors_.row(ig);
 
             Ic = blochCoherenceFactor(coefsK2Q, coefsKQ, kQ, k2Q, G);
@@ -1429,6 +1437,23 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
 
     return term/((std::complex<double>)totalCells);
 };
+
+/**
+ * Images q + G of a momentum transfer inside the exciton cutoff, |q + G| < Gc.
+ * @details The set depends only on q modulo G, so the truncation respects the lattice symmetry, unlike
+ * a sphere |G| < Gc around an unfolded q. With Gc = 0 it holds the shortest images, averaged if tied.
+ * @param q Momentum transfer, k - k' for the direct term and Q for the exchange term.
+ * @param weight Weight of each image in the sum.
+ * @return Rows of imageGVectors_.
+ */
+arma::uvec ExcitonTB::transferImages(const arma::rowvec& q, double& weight) const {
+    const arma::mat images = imageGVectors_.each_row() + q;
+    const arma::vec lengths = arma::sqrt(arma::sum(arma::square(images), 1));
+    const double radius = (this->Gc_exciton_ < 1E-6 ? lengths.min() : this->Gc_exciton_) + 1E-5;
+    const arma::uvec inside = arma::find(lengths < radius);
+    weight = this->Gc_exciton_ < 1E-6 ? 1.0/inside.n_elem : 1.0;
+    return inside;
+}
 
 /**
  * Calculation of Bloch coherence factors, required to compute the interaction terms in reciprocal space.
@@ -1590,8 +1615,8 @@ void ExcitonTB::initializeMotifFT(int i, const arma::mat& cells, potptr potentia
 void ExcitonTB::initializeResultsH0(){
 
     int nTotalBands = bandList.n_elem;
-    // Only the real-space lattice sums (direct term, and exchange) use the cells
-    const arma::mat cells = (this->mode == "realspace" || this->exchange) ? interactionCells() : arma::mat();
+    // Only the real-space lattice sums (direct term and exchange) use the cells
+    const arma::mat cells = this->mode == "realspace" ? interactionCells() : arma::mat();
 
     uint nk = system->nk;
 
@@ -1672,7 +1697,7 @@ void ExcitonTB::initializeResultsH0(){
         diagonalizeAuxiliaryMesh();
     }
 
-    if(this->exchange){
+    if(this->exchange && this->mode == "realspace"){
         potptr exchangePotential = selectPotential(this->exchangePotential_);
         this->ftMotifQ = motifFTMatrix(this->Q, cells, exchangePotential);
     }
@@ -3264,7 +3289,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
     // row-to-(v,c,k) map. Cleared here so a failed assembly cannot leave a stale basis behind.
     this->assembledBasis_.reset();
 
-    if (this->mode == "reciprocalspace" && (this->potential_ == "rpa" || this->exchangePotential_ == "rpa")) {
+    if (this->mode == "reciprocalspace" && this->potential_ == "rpa") {
         if (this->screeningMode_ != "q2d_atomic" &&
             (this->Invepsilonmatrix_.is_empty() || this->Invepsilonmatrix_.is_zero())) {
             std::cout << "The Bethe-Salpeter Hamiltonian can not be initialized with the 'rpa' potential if the inverse of the dielectric matrix has not been computed. Terminating." << std::endl;
@@ -3369,7 +3394,9 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
             arma::rowvec k2 = system->kpoints.row(k2_index);
             D = reciprocalInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q, k, k2, k + Q, k2 + Q, this->potential_, this->nReciprocalVectors);
             if(this->exchange){
-                X = reciprocalInteractionTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k, this->exchangePotential_, this->nReciprocalVectors);
+                X = this->screeningMode_ == "q2d_atomic" && this->potential_ == "rpa"
+                    ? atomicExchangeTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k)
+                    : reciprocalInteractionTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k, this->exchangePotential_, this->nReciprocalVectors);
             }
         }
         

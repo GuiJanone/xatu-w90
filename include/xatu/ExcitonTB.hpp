@@ -291,6 +291,7 @@ class ExcitonTB : public Exciton<SystemTB> {
                                                        const arma::rowvec&, const arma::rowvec&,
                                                        const arma::rowvec&, const arma::rowvec&, 
                                                        std::string, int nrcells = 15);
+        arma::uvec transferImages(const arma::rowvec&, double&) const;
         std::complex<double> blochCoherenceFactor(const arma::cx_vec&, const arma::cx_vec&, 
                                                   const arma::rowvec&, const arma::rowvec&,
                                                   const arma::rowvec&);
@@ -339,6 +340,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         // decomposition of the returned screened scalar, and the bare-kernel counterparts of
         // both. All are null on the production path, which is then bit-for-bit unchanged.
         std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr, arma::cx_mat* bareResolved = nullptr, std::complex<double>* bareTerm = nullptr);
+        // Exchange term of the q2d_atomic BSE with the bare interaction between atomic planes.
+        std::complex<double> atomicExchangeTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&) const;
         void buildAuxiliaryMesh();
         void ensureAuxiliaryKStates();
         // Bands entering the screening polarizability; see decouple.hoppings.

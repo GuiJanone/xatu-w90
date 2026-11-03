@@ -503,6 +503,45 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
 };
 
 /**
+ * Exchange term of the q2d_atomic BSE, with the bare interaction between atomic planes.
+ * @details X = (1/N_k) sum_G sum_ab conj(rho_c^a) v_ab(Q + G) rho_v^b, with the plane-resolved transition
+ * densities of the direct term and v_ab(q) = C exp(-|q| |z_a - z_b|)/|q|, C = e^2/(2 eps0 A_uc), over the
+ * images Q + G of the exciton cutoff. At Q + G = 0 the divergent part C/|q|, and any constant added to the
+ * Green's function, multiply two neutral transition densities and drop out, leaving the finite part
+ * -C |z_a - z_b|: the electrostatic energy of the z-resolved transition densities.
+ * Arguments in the order reciprocalInteractionTerm takes them for the exchange term.
+ * @return Exchange term, eV.
+ */
+std::complex<double> ExcitonTB::atomicExchangeTerm(const arma::cx_vec& coefsK,
+                                                   const arma::cx_vec& coefsK2,
+                                                   const arma::cx_vec& coefsKQ,
+                                                   const arma::cx_vec& coefsK2Q,
+                                                   const arma::rowvec& k,
+                                                   const arma::rowvec& k2,
+                                                   const arma::rowvec& kQ,
+                                                   const arma::rowvec& k2Q) const {
+    const double C = ec*1E10/(2*eps0*system->unitCellArea);  // as in coulomb_2D_FT, eV Angstrom
+    const arma::vec& z = atomicPlaneZ_;
+    arma::mat distance(z.n_elem, z.n_elem);
+    for (arma::uword a = 0; a < z.n_elem; ++a)
+        for (arma::uword b = 0; b < z.n_elem; ++b)
+            distance(a, b) = std::abs(z(a) - z(b));
+
+    double weight;
+    std::complex<double> term = 0.0;
+    for (arma::uword ig : transferImages(k - k2, weight)) {
+        const arma::rowvec G = imageGVectors_.row(ig);
+        const arma::cx_vec rho_c = blochAtomicDensityFactor(coefsK2Q, k2Q, coefsKQ, kQ, kQ, k2Q, G, false);
+        const arma::cx_vec rho_v = blochAtomicDensityFactor(coefsK2, k2, coefsK, k, k, k2, G, false);
+        const double q = arma::norm(k - k2 + G);
+        const arma::mat v = q < 1E-7 ? arma::mat(-C*distance) : arma::mat(C*arma::exp(-q*distance)/q);
+        term += weight*arma::cdot(rho_c, v*rho_v);
+    }
+
+    return term/static_cast<double>(totalCells);
+}
+
+/**
  * Request the optional z-plane-pair decomposition of the BSE direct term.
  * @details Purely additive diagnostic: it changes no screening, Hamiltonian or eigenpair.
  * @param nLowestStates Decompose the lowest N exciton states. Zero selects none.
