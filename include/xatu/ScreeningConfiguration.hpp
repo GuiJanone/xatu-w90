@@ -67,6 +67,12 @@ class ScreeningConfiguration : public ConfigurationBase{
         // coupling between planes of different layers removed; P and the bare
         // electron-hole interaction are unchanged.
         bool decoupleLocalFields = false;
+        // Optional orbital form factor of q2d_atomic and q2d_averaged: the crystal2wannier --spread
+        // sidecar with the second moments of every orbital density. Empty means point orbitals.
+        std::string formfactor_file = "";
+        // Orbitals of one plane whose rms z widths differ by less than this (Angstrom) share a
+        // channel. NaN until read; 0.01 when formfactor.file is set without it.
+        double formfactor_ztol = std::numeric_limits<double>::quiet_NaN();
     };
 
     public:

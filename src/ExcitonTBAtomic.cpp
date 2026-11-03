@@ -1,6 +1,7 @@
 #include "xatu/ExcitonTB.hpp"
 #include "xatu/utils.hpp"
 #include <fstream>
+#include <sstream>
 #include <iomanip>
 #include <cmath>
 
@@ -24,6 +25,130 @@ void ExcitonTB::ensureAtomicPlanes() {
     }
     if (trunreciprocalLattice_.is_empty() || arma::norm(trunreciprocalLattice_.row(0))>1e-7)
         throw std::invalid_argument("Atomic screening requires G=0 first.");
+    if (formFactor_) buildFormFactorChannels();
+    else {
+        atomicChannelZ_ = atomicPlaneZ_;
+        atomicChannelSigmaZ_.zeros(atomicPlaneZ_.n_elem);
+        atomicChannelPlane_ = arma::regspace<arma::uvec>(0, atomicPlaneZ_.n_elem - 1);
+    }
+}
+
+/**
+ * Reads the crystal2wannier --spread sidecar: a comment line, the orbital count, then one line
+ * per orbital, idx atom Z l m tau_x tau_y tau_z s_xx s_yy s_zz (Angstrom, Angstrom^2), idx being
+ * the 1-based orbital index of the Hamiltonian. Every line must match an orbital of the system,
+ * in order and at the same centre to 1e-6 Angstrom. No line is skipped or guessed.
+ */
+void ExcitonTB::readFormFactor(const std::string& filename) {
+    std::ifstream in(filename);
+    if (!in) throw std::invalid_argument("formfactor.file: cannot open " + filename);
+    const arma::uword norb = system_->basisdim;
+    std::string line;
+    long declared = -1;
+    while (std::getline(in, line)) {
+        const std::size_t first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#') continue;
+        std::istringstream header(line);
+        if (!(header >> declared)) throw std::invalid_argument("formfactor.file: expected the orbital count, got '" + line + "'.");
+        break;
+    }
+    if (declared < 0) throw std::invalid_argument("formfactor.file: no orbital count in " + filename);
+    if (static_cast<arma::uword>(declared) != norb)
+        throw std::invalid_argument("formfactor.file: " + filename + " declares " + std::to_string(declared) +
+            " orbitals, the Hamiltonian has " + std::to_string(norb) + ". (A spinor Hamiltonian counts both "
+            "spin components; a sidecar declaring the spatial count only is not accepted.)");
+
+    // Centre of each orbital as XATU places it: the motif position of its atom.
+    arma::mat centre(norb, 3);
+    for (int a = 0, alpha = 0; a < system_->natoms; ++a)
+        for (arma::uword o = 0; o < system_->orbitals(system_->motif(a, 3)); ++o, ++alpha)
+            centre.row(alpha) = system_->motif.row(a).subvec(0, 2);
+
+    orbitalSpread_.set_size(norb, 3);
+    arma::uword read = 0, badCentres = 0, firstBad = 0;
+    double worst = 0;
+    while (std::getline(in, line)) {
+        const std::size_t first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos) continue;
+        if (read == norb) throw std::invalid_argument("formfactor.file: more than " + std::to_string(norb) + " orbital lines.");
+        std::istringstream row(line);
+        long idx, atom, Z, l, m;
+        double tau[3], s[3];
+        if (!(row >> idx >> atom >> Z >> l >> m >> tau[0] >> tau[1] >> tau[2] >> s[0] >> s[1] >> s[2]))
+            throw std::invalid_argument("formfactor.file: malformed orbital line '" + line + "'.");
+        if (idx != static_cast<long>(read + 1))
+            throw std::invalid_argument("formfactor.file: orbital line " + std::to_string(read + 1) +
+                                        " has index " + std::to_string(idx) + "; indices must run 1.." + std::to_string(norb) + " in order.");
+        for (int x = 0; x < 3; ++x) {
+            if (!std::isfinite(s[x]) || s[x] < 0)
+                throw std::invalid_argument("formfactor.file: orbital " + std::to_string(idx) + " has a negative or non-finite variance.");
+            orbitalSpread_(read, x) = s[x];
+        }
+        const double distance = arma::norm(arma::rowvec{tau[0], tau[1], tau[2]} - centre.row(read));
+        if (!(distance <= 1e-6)) {
+            if (badCentres++ == 0) firstBad = read;
+            worst = std::max(worst, distance);
+        }
+        ++read;
+    }
+    if (read != norb)
+        throw std::invalid_argument("formfactor.file: " + std::to_string(read) + " orbital lines, expected " + std::to_string(norb) + ".");
+    if (badCentres > 0)
+        throw std::invalid_argument("formfactor.file: " + std::to_string(badCentres) + " orbital centre(s) differ from XATU's "
+            "orbital positions by more than 1e-6 Angstrom (first: orbital " + std::to_string(firstBad + 1) +
+            ", largest difference " + std::to_string(worst) + " Angstrom).");
+    orbitalSigmaPar2_ = 0.5*(orbitalSpread_.col(0) + orbitalSpread_.col(1));
+}
+
+/**
+ * Channels of the form factor: on each atomic plane, the orbitals sorted by sigma_z = sqrt(s_zz)
+ * are split greedily, a new channel starting whenever an orbital's sigma_z exceeds that of the
+ * channel's first (smallest) member by formfactor.ztol or more. Every pair inside a channel then
+ * differs by less than ztol. The channel width is the mean sigma_z of its members. Channels are
+ * ordered by plane, then by width.
+ */
+void ExcitonTB::buildFormFactorChannels() {
+    const arma::uword norb = system_->basisdim, nplanes = atomicPlaneZ_.n_elem;
+    if (orbitalSpread_.n_rows != norb) throw std::runtime_error("Form factor: the sidecar was not read.");
+    const arma::vec sigmaZ = arma::sqrt(orbitalSpread_.col(2));
+    arma::uvec orbitalPlane(norb);
+    for (int a = 0, alpha = 0; a < system_->natoms; ++a)
+        for (arma::uword o = 0; o < system_->orbitals(system_->motif(a, 3)); ++o, ++alpha)
+            orbitalPlane(alpha) = atomPlaneIndex_(a);
+
+    std::vector<double> z, width;
+    std::vector<arma::uword> plane, count;
+    orbitalChannel_.set_size(norb);
+    for (arma::uword p = 0; p < nplanes; ++p) {
+        const arma::uvec members = arma::find(orbitalPlane == p);
+        const arma::uvec order = members(arma::stable_sort_index(sigmaZ(members)));
+        arma::uword start = 0;
+        while (start < order.n_elem) {
+            arma::uword end = start;
+            while (end < order.n_elem && sigmaZ(order(end)) - sigmaZ(order(start)) < formFactorZtol_) ++end;
+            const arma::uvec group = order.subvec(start, end - 1);
+            orbitalChannel_(group).fill(z.size());
+            z.push_back(atomicPlaneZ_(p));
+            width.push_back(arma::mean(sigmaZ(group)));
+            plane.push_back(p);
+            count.push_back(group.n_elem);
+            start = end;
+        }
+    }
+    atomicChannelZ_ = arma::vec(z);
+    atomicChannelSigmaZ_ = arma::vec(width);
+    atomicChannelPlane_ = arma::uvec(plane);
+    if (channelsReported_) return;
+    channelsReported_ = true;
+    std::cout << "Orbital form factor from " << formFactorFile_ << " (formfactor.ztol " << formFactorZtol_
+              << " Angstrom): " << z.size() << " channels on " << nplanes << " planes" << std::endl;
+    for (arma::uword p = 0; p < nplanes; ++p)
+        std::cout << "  plane " << p << " z = " << atomicPlaneZ_(p) << ": "
+                  << arma::accu(atomicChannelPlane_ == p) << " channel(s)" << std::endl;
+    std::cout << "  channel  plane            z      sigma_z  orbitals" << std::endl;
+    for (arma::uword c = 0; c < z.size(); ++c)
+        std::cout << "  " << std::right << std::setw(7) << c << std::setw(7) << plane[c] << std::setw(13) << z[c]
+                  << std::setw(13) << width[c] << std::setw(10) << count[c] << std::left << std::endl;
 }
 
 std::array<double, 2> ExcitonTB::atomicAveragingInterval(const std::string& context) const {
@@ -43,7 +168,8 @@ std::array<double, 2> ExcitonTB::atomicAveragingInterval(const std::string& cont
     return {lo, hi};
 }
 
-arma::cx_mat ExcitonTB::bareCoulombKernel(const arma::rowvec& q, const arma::vec& z, const arma::vec& zp) const {
+arma::cx_mat ExcitonTB::bareCoulombKernel(const arma::rowvec& q, const arma::vec& z, const arma::vec& zp,
+                                          const arma::vec& sz, const arma::vec& szp) const {
     if (q.n_elem!=3 || !q.is_finite() || std::abs(q(2))>1e-12)
         throw std::invalid_argument("Bare Coulomb kernel requires finite in-plane q.");
     arma::vec k(trunreciprocalLattice_.n_rows), c(k.n_elem,arma::fill::zeros);
@@ -54,14 +180,14 @@ arma::cx_mat ExcitonTB::bareCoulombKernel(const arma::rowvec& q, const arma::vec
         // Preserve the existing singular-block convention. The BSE adds its scalar head separately.
         if (k(g)>=1e-7) c(g)=coulomb_2D_FT(qg);
     }
-    return atomicCoulombKernel(k,c,z,zp);
+    return atomicCoulombKernel(k,c,z,zp,sz,szp);
 }
 
 AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q) {
     ensureAtomicPlanes();
     if (eigvalKStack_.is_empty())
         throw std::runtime_error("Call initializeHamiltonian after configuring atomic screening.");
-    const arma::cx_mat B=bareCoulombKernel(q,atomicPlaneZ_,atomicPlaneZ_);
+    const arma::cx_mat B=bareCoulombKernel(q,atomicChannelZ_,atomicChannelZ_,atomicChannelSigmaZ_,atomicChannelSigmaZ_);
     const arma::uword nk=nk_aux_, dim=system_->basisdim;
     eigveckqStack_.set_size(dim,dim,nk);
     eigvalkqStack_.set_size(dim,nk);
@@ -82,8 +208,9 @@ AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q) {
     // Layers screen each other only through the in-plane average of the potential: the
     // response R is solved with the G != 0 Coulomb coupling between layers removed (B is
     // block diagonal in G, G = 0 first). The electron-hole interaction keeps the full B.
-    const arma::uvec planeLayer=layerIndices(atomicPlaneZ_,layerSplits_);
-    const arma::uword n=atomicPlaneZ_.n_elem;
+    // Channels repeat the height of their plane, so they fall in that plane's layer.
+    const arma::uvec planeLayer=layerIndices(atomicChannelZ_,layerSplits_);
+    const arma::uword n=atomicChannelZ_.n_elem;
     arma::cx_mat screeningB=B;
     for (arma::uword i=n; i<B.n_rows; ++i)
         for (arma::uword j=n; j<B.n_cols; ++j)
@@ -133,17 +260,20 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
     const double lo=interval[0], hi=interval[1];
     // Keep the full (G,plane) response through inversion; only then reduce z.
     computeAtomicScreening(qs);
-    const arma::uword ng=trunreciprocalLattice_.n_rows, n=atomicPlaneZ_.n_elem;
+    const arma::uword ng=trunreciprocalLattice_.n_rows;
     arma::cx_cube inverse(ng,ng,qs.n_rows), effective(ng,ng,qs.n_rows), interaction(ng,ng,qs.n_rows);
     const arma::cx_mat identity=arma::eye<arma::cx_mat>(ng,ng);
     for (arma::uword iq=0;iq<qs.n_rows;++iq) {
         arma::vec k(ng),c(ng);
         const auto& a=screeningCache_.atomicResults[iq];
+        // The same prefactor bareCoulombKernel used, zero on the singular block. Not read off
+        // the diagonal of B, which carries the same-channel factor F(k,0,t) with a form factor.
         for (arma::uword g=0;g<ng;++g) {
-            k(g)=arma::norm(qs.row(iq)+trunreciprocalLattice_.row(g));
-            c(g)=std::real(a.B(g*n,g*n));
+            const arma::rowvec qg=qs.row(iq)+trunreciprocalLattice_.row(g);
+            k(g)=arma::norm(qg);
+            c(g)=k(g)>=1e-7 ? coulomb_2D_FT(qg) : 0.0;
         }
-        inverse.slice(iq)=averageAtomicInverseDielectric(a,atomicPlaneZ_,k,c,lo,hi);
+        inverse.slice(iq)=averageAtomicInverseDielectric(a,atomicChannelZ_,atomicChannelSigmaZ_,k,c,lo,hi);
         // Preserve the existing paired matrix-output API. This inverse of the
         // reduced response is NOT an average of the microscopic epsilon.
         if (!arma::solve(effective.slice(iq),inverse.slice(iq),identity,arma::solve_opts::no_approx) ||
@@ -153,7 +283,7 @@ void ExcitonTB::computeAveragedDielectricMatrix(const arma::mat& qs) {
         // What the BSE contracts: W between two uniform charge profiles, Coulomb factors
         // included. M above averages only the observation side and carries one Coulomb
         // factor, so it is not a charge-charge interaction.
-        interaction.slice(iq)=averageAtomicScreenedInteraction(a,atomicPlaneZ_,k,c,lo,hi);
+        interaction.slice(iq)=averageAtomicScreenedInteraction(a,atomicChannelZ_,atomicChannelSigmaZ_,k,c,lo,hi);
         const arma::cx_mat& Wbar=interaction.slice(iq);
         // R is Hermitian for a Hermitian static P and B is real symmetric, so Wbar must be.
         // Checked, not enforced: a violation means the response is wrong, not noisy.
@@ -218,13 +348,13 @@ void ExcitonTB::computeAtomicRegularization() {
             const std::array<double,2> interval=atomicAveragingInterval("q2d_averaged W00(q=0)");
             AtomicScreeningResult bareResult=result;
             bareResult.R.zeros();
-            bare=std::real(averageAtomicHead(bareResult,atomicPlaneZ_,k,coulomb_2D_FT(q),interval[0],interval[1]));
-            screened=std::real(averageAtomicHead(result,atomicPlaneZ_,k,coulomb_2D_FT(q),interval[0],interval[1]));
+            bare=std::real(averageAtomicHead(bareResult,atomicChannelZ_,atomicChannelSigmaZ_,k,coulomb_2D_FT(q),interval[0],interval[1]));
+            screened=std::real(averageAtomicHead(result,atomicChannelZ_,atomicChannelSigmaZ_,k,coulomb_2D_FT(q),interval[0],interval[1]));
         }
         else {
             // The q=0 term multiplies plane-summed densities, so weight every ordered pair of planes
-            // equally in the G=0 block. No averaging window enters.
-            const arma::uword n=atomicPlaneZ_.n_elem;
+            // (channels) equally in the G=0 block. No averaging window enters.
+            const arma::uword n=atomicChannelZ_.n_elem;
             bare=arma::accu(arma::real(result.B.submat(0,0,n-1,n-1)));
             screened=arma::accu(arma::real(result.W.submat(0,0,n-1,n-1)));
         }
@@ -250,9 +380,22 @@ void ExcitonTB::writeAtomicScreening(const std::string& filename) const {
         << "# P electronic point-density susceptibility; B bare interaction; R=(I-PB)^-1 P; W=B+B R B\n"
         << "# epsilon_at=I-BP acts on potentials sampled at planes; NOT a collocation operator\n"
         << "# inverse_epsilon_at=I+B R; singular |q+G|<1e-7 Coulomb blocks omitted\n"
-        << "# W in eV, P and R in inverse eV; q=0 scalar BSE correction is NOT included\n"
-        << "planes " << atomicPlaneZ_.n_elem << "\n";
-    for (double z:atomicPlaneZ_) out << z << "\n";
+        << "# W in eV, P and R in inverse eV; q=0 scalar BSE correction is NOT included\n";
+    if (formFactor_) {
+        out << "# orbital form factor " << formFactorFile_ << ", formfactor.ztol " << formFactorZtol_ << " Angstrom:\n"
+            << "#   'planes' lists channels, not planes: Nplanes below is the channel count and index = G*Nchannels+channel\n"
+            << "#   each line: z sigma_z parent_plane; sigma_z is the rms z width of the channel's Gaussian profile,\n"
+            << "#   parent_plane the 0-based index of its atomic plane in increasing z\n"
+            << "#   P carries the in-plane factors exp(-|q+G|^2 sigma_par^2/2) of each orbital; B is the Coulomb\n"
+            << "#   interaction between the channels' Gaussian profiles\n"
+            << "planes " << atomicChannelZ_.n_elem << "\n";
+        for (arma::uword c=0; c<atomicChannelZ_.n_elem; ++c)
+            out << atomicChannelZ_(c) << " " << atomicChannelSigmaZ_(c) << " " << atomicChannelPlane_(c) << "\n";
+    }
+    else {
+        out << "planes " << atomicPlaneZ_.n_elem << "\n";
+        for (double z:atomicPlaneZ_) out << z << "\n";
+    }
     out << "G " << trunreciprocalLattice_.n_rows << "\n";
     for (arma::uword g=0; g<trunreciprocalLattice_.n_rows; ++g)
         out << trunreciprocalLattice_(g,0) << " " << trunreciprocalLattice_(g,1) << " " << trunreciprocalLattice_(g,2) << "\n";
@@ -280,6 +423,26 @@ arma::cx_vec ExcitonTB::blochAtomicDensityFactor(const arma::cx_vec& coefs1,
                                                     const arma::rowvec& phase_k2,
                                                     const arma::rowvec& G,
                                                     bool applyGaugeConversion) const {
+    if (formFactor_) {
+        // Per orbital: conj(c1) c2 f_alpha(|K|) exp(-i K . t_a), K = phase_k1 - phase_k2 + G, scattered
+        // onto the orbital's channel. f_alpha(k) = exp(-k^2 sigma_par^2 / 2), 1 at K = 0.
+        arma::cx_vec c1 = coefs1, c2 = coefs2;
+        if (applyGaugeConversion && this->gauge == "atomic") {
+            c1 = this->system_->latticeToAtomicGauge(coefs1, k_coefs1);
+            c2 = this->system_->latticeToAtomicGauge(coefs2, k_coefs2);
+        }
+        const arma::rowvec K = phase_k1 - phase_k2 + G;
+        const double K2 = arma::dot(K, K);
+        arma::cx_vec density(atomicChannelZ_.n_elem, arma::fill::zeros);
+        int alpha = 0;
+        for (int a = 0; a < this->system->natoms; ++a) {
+            const std::complex<double> phase = std::exp(std::complex<double>(0, -arma::dot(K, this->system->motif.row(a).subvec(0, 2))));
+            const int norbitals = this->system->orbitals(this->system->motif(a, 3));
+            for (int o = 0; o < norbitals; ++o, ++alpha)
+                density(orbitalChannel_(alpha)) += std::conj(c1(alpha)) * c2(alpha) * std::exp(-0.5*K2*orbitalSigmaPar2_(alpha)) * phase;
+        }
+        return density;
+    }
     const arma::cx_vec w = blochAtomOrbitalAmplitudes(coefs1, k_coefs1, coefs2, k_coefs2,
                                                       phase_k1, phase_k2, G, applyGaugeConversion);
     arma::cx_vec density(atomicPlaneZ_.n_elem, arma::fill::zeros);
@@ -296,7 +459,7 @@ arma::cx_vec ExcitonTB::blochAtomicDensityFactor(const arma::cx_vec& coefs1,
 arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q) {
     const arma::mat& reciprocalVectors = trunreciprocalLattice_;
     const int nGs = reciprocalVectors.n_rows;
-    const int Nz = atomicPlaneZ_.n_elem;
+    const int Nz = atomicChannelZ_.n_elem;
     const int Ntot = nGs * Nz;
     const uint nk = this->nk_aux;
 
@@ -399,7 +562,7 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
         g = null_vector;
     }
 
-    const int Nz = atomicPlaneZ_.n_elem;
+    const int Nz = atomicChannelZ_.n_elem;
     const int nGs_exciton = nGs;
     const int nGs_screening = this->trunreciprocalLattice_.n_rows;
     const int Ntot = nGs_screening * Nz;
@@ -521,11 +684,14 @@ std::complex<double> ExcitonTB::atomicExchangeTerm(const arma::cx_vec& coefsK,
                                                    const arma::rowvec& kQ,
                                                    const arma::rowvec& k2Q) const {
     const double C = ec*1E10/(2*eps0*system->unitCellArea);  // as in coulomb_2D_FT, eV Angstrom
-    const arma::vec& z = atomicPlaneZ_;
-    arma::mat distance(z.n_elem, z.n_elem);
+    const arma::vec& z = atomicChannelZ_;
+    const arma::vec& s = atomicChannelSigmaZ_;
+    arma::mat distance(z.n_elem, z.n_elem), width(z.n_elem, z.n_elem);
     for (arma::uword a = 0; a < z.n_elem; ++a)
-        for (arma::uword b = 0; b < z.n_elem; ++b)
+        for (arma::uword b = 0; b < z.n_elem; ++b) {
             distance(a, b) = std::abs(z(a) - z(b));
+            width(a, b) = std::sqrt(s(a)*s(a) + s(b)*s(b));
+        }
 
     double weight;
     std::complex<double> term = 0.0;
@@ -534,7 +700,17 @@ std::complex<double> ExcitonTB::atomicExchangeTerm(const arma::cx_vec& coefsK,
         const arma::cx_vec rho_c = blochAtomicDensityFactor(coefsK2Q, k2Q, coefsKQ, kQ, kQ, k2Q, G, false);
         const arma::cx_vec rho_v = blochAtomicDensityFactor(coefsK2, k2, coefsK, k, k, k2, G, false);
         const double q = arma::norm(k - k2 + G);
-        const arma::mat v = q < 1E-7 ? arma::mat(-C*distance) : arma::mat(C*arma::exp(-q*distance)/q);
+        arma::mat v;
+        if (!formFactor_) v = q < 1E-7 ? arma::mat(-C*distance) : arma::mat(C*arma::exp(-q*distance)/q);
+        else {
+            // Gaussian channel profiles: exp(-q|dz|) -> F(q,dz,t), and the finite q = 0 part
+            // -C|dz| -> -C E|dz + noise|, the mean distance of the two profiles.
+            v.set_size(z.n_elem, z.n_elem);
+            for (arma::uword a = 0; a < z.n_elem; ++a)
+                for (arma::uword b = 0; b < z.n_elem; ++b)
+                    v(a, b) = q < 1E-7 ? -C*gaussianMeanDistance(z(a) - z(b), width(a, b))
+                                       : C*gaussianCoulombFactor(q, z(a) - z(b), width(a, b))/q;
+        }
         term += weight*arma::cdot(rho_c, v*rho_v);
     }
 
@@ -586,6 +762,8 @@ void ExcitonTB::computeAtomicZDecomposition(const arma::vec& eigval, const arma:
         throw std::runtime_error("z-plane decomposition was not requested.");
     if (screeningMode_ != "q2d_atomic" || potential_ != "rpa" || mode_ != "reciprocalspace")
         throw std::invalid_argument("z-plane decomposition requires q2d_atomic with potential = rpa in reciprocalspace.");
+    if (formFactor_)
+        throw std::invalid_argument("z-plane decomposition is not available with formfactor.file.");
     ensureAtomicPlanes();
     if (!screeningCache_.atomicReady)
         throw std::runtime_error("z-plane decomposition needs the atomic W stack; run BShamiltonian first.");

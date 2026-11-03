@@ -124,6 +124,21 @@ class ExcitonTB : public Exciton<SystemTB> {
         bool zaverage_zmax_set_ = false;
         arma::vec atomicPlaneZ_;
         arma::uvec atomPlaneIndex_;
+        // Index space of the z-resolved matrices, index = G*Nchannels + channel. Without the
+        // form factor the channels are the planes themselves, with zero width.
+        arma::vec atomicChannelZ_, atomicChannelSigmaZ_;
+        arma::uvec atomicChannelPlane_;
+        // Optional orbital form factor (screening key formfactor.file): each orbital density is a
+        // normalized Gaussian about its centre, with the variances of the crystal2wannier --spread
+        // sidecar. orbitalSpread_ is basisdim x 3 (s_xx, s_yy, s_zz, Angstrom^2).
+        bool formFactor_ = false;
+        std::string formFactorFile_;
+        double formFactorZtol_ = 0.01;
+        arma::mat orbitalSpread_;
+        // Per orbital: in-plane variance (s_xx + s_yy)/2 and channel.
+        arma::vec orbitalSigmaPar2_;
+        arma::uvec orbitalChannel_;
+        bool channelsReported_ = false;
         ScreeningCache screeningCache_;
         // Exact basis rows BShamiltonian last assembled HBS from. This is the default
         // basisStates unless a subset or reordering was passed, and it is what any
@@ -320,6 +335,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> compute_quasi2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const double);
         std::complex<double> compute_2D_PolarizabilityMatrixElement(const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const double);        
         void ensureAtomicPlanes();
+        // Reads and checks the formfactor.file sidecar against the orbitals of the system.
+        void readFormFactor(const std::string& filename);
+        // Groups the orbitals of each plane into channels of equal z width (formfactor.ztol).
+        void buildFormFactorChannels();
         // Uniform-z averaging interval of the atomic backends: the extent of the atomic
         // planes themselves, unless zaverage.zmin/zaverage.zmax override either bound.
         // No margin: a single plane spans nothing to average and is rejected here.
@@ -331,8 +350,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         AtomicScreeningResult computeAtomicAtQ(const arma::rowvec&);
         // Bare Coulomb kernel c(|q+G|) exp(-|q+G| |z-z'|) in g*nZ+i order, shared by both
         // z-resolved backends: nothing in it is specific to atomic planes. Uses
-        // trunreciprocalLattice_, which is what every caller passed anyway.
-        arma::cx_mat bareCoulombKernel(const arma::rowvec&, const arma::vec&, const arma::vec&) const;
+        // trunreciprocalLattice_, which is what every caller passed anyway. Nonzero widths
+        // replace the exponential by its Gaussian average (gaussianCoulombFactor).
+        arma::cx_mat bareCoulombKernel(const arma::rowvec&, const arma::vec&, const arma::vec&,
+                                       const arma::vec&, const arma::vec&) const;
         void buildAtomicWStack();
         void computeAtomicRegularization();
         void setRegularizedHead(double q0, double V0, double epsilon);
@@ -360,6 +381,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         void computeAtomicScreening(const std::string& qPointsFile);
         const std::vector<AtomicScreeningResult>& atomicScreeningResults() const { return screeningCache_.atomicResults; }
         const arma::vec& atomicPlanePositions() const { return atomicPlaneZ_; }
+        // Channels of the z-resolved matrices: the planes, or the form-factor channels.
+        const arma::vec& atomicChannelPositions() const { return atomicChannelZ_; }
+        const arma::vec& atomicChannelWidths() const { return atomicChannelSigmaZ_; }
         void writeAtomicScreening(const std::string& filename) const;
         // Optional z-plane-pair decomposition of the BSE direct term (read-only diagnostic).
         // states holds explicit 1-based exciton indices; empty disables the diagnostic.

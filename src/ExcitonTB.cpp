@@ -291,6 +291,12 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
     this->invalidateScreeningCaches();
     this->atomicPlaneZ_.reset();
     this->atomPlaneIndex_.reset();
+    this->formFactor_ = !cfg.screeningInfo.formfactor_file.empty();
+    this->formFactorFile_ = cfg.screeningInfo.formfactor_file;
+    this->formFactorZtol_ = this->formFactor_ ? cfg.screeningInfo.formfactor_ztol : 0.01;
+    this->orbitalSpread_.reset();
+    this->channelsReported_ = false;
+    if (this->formFactor_) this->readFormFactor(this->formFactorFile_);
     if (screeningMode == "q2d_atomic" || screeningMode == "q2d_averaged") this->eigvalKStack_.reset();
 
     if (screeningMode == "q2d_legacy" && this->d_ <= 0.0) {
@@ -3902,7 +3908,14 @@ void ExcitonTB::printScreeningSummary() {
     if (this->screeningMode_ == "q2d_atomic") {
         ensureAtomicPlanes();
         std::cout << "Matrix representation: (G,atomic plane), analytic point-density RPA" << std::endl;
-        std::cout << "Atomic planes: " << atomicPlaneZ_.n_elem << "; dimension: " << trunreciprocalLattice_.n_rows*atomicPlaneZ_.n_elem << std::endl;
+        if (formFactor_) {
+            std::cout << "Orbital form factor: " << formFactorFile_ << "; atomic planes: " << atomicPlaneZ_.n_elem
+                      << "; channels: " << atomicChannelZ_.n_elem
+                      << "; dimension: " << trunreciprocalLattice_.n_rows*atomicChannelZ_.n_elem << std::endl;
+        }
+        else {
+            std::cout << "Atomic planes: " << atomicPlaneZ_.n_elem << "; dimension: " << trunreciprocalLattice_.n_rows*atomicPlaneZ_.n_elem << std::endl;
+        }
         if (decoupleHoppings_) {
             std::cout << "Approximation: polarizability from layer-decoupled bands (decouple.hoppings); BSE bands unchanged" << std::endl;
         }
@@ -4328,7 +4341,7 @@ static std::string arrayFingerprint(const T& array){
 std::vector<std::pair<std::string, std::string>> ExcitonTB::screeningSignature() const {
     auto number = [](double x){ std::ostringstream s; s << std::setprecision(17) << x; return s.str(); };
     const bool decoupled = decoupleHoppings_ || decoupleLocalFields_;
-    return {
+    std::vector<std::pair<std::string, std::string>> signature = {
         {"screening.mode", screeningMode_},
         {"valence.bands", std::to_string(nvalencebands_)},
         {"conduction.bands", std::to_string(nconductionbands_)},
@@ -4354,6 +4367,11 @@ std::vector<std::pair<std::string, std::string>> ExcitonTB::screeningSignature()
         {"hamiltonian", arrayFingerprint(system->hamiltonianMatrices)},
         {"overlap", arrayFingerprint(system->overlapMatrices)}
     };
+    // Only with the form factor, so that files written without it keep matching.
+    if (formFactor_){
+        signature.push_back({"formfactor", arrayFingerprint(orbitalSpread_) + " ztol " + number(formFactorZtol_)});
+    }
+    return signature;
 }
 
 /**
@@ -4429,6 +4447,9 @@ bool ExcitonTB::loadScreening(const std::string& filename){
         if (value != entry.second){
             mismatches += "\n  " + entry.first + ": file " + value + ", input " + entry.second;
         }
+    }
+    if (!formFactor_ && stored.count("formfactor")){
+        mismatches += "\n  formfactor: file " + stored["formfactor"] + ", input none";
     }
     if (!mismatches.empty()){
         throw std::invalid_argument("The screening in " + filename + " was computed for different inputs:" + mismatches +

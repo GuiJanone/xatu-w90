@@ -1,5 +1,6 @@
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include "xatu/ScreeningConfiguration.hpp"
 
 namespace xatu {
@@ -99,6 +100,14 @@ void ScreeningConfiguration::parseContent(){
         else if(arg == "decouple.localfields"){
             screeningInfo.decoupleLocalFields = parseSwitch(arg, content[0]);
         }
+        else if(arg == "formfactor.file"){
+            // A path: read as written, not lowercased (as the exciton key screening.file)
+            std::istringstream line(content[0]);
+            line >> screeningInfo.formfactor_file;
+        }
+        else if(arg == "formfactor.ztol"){
+            screeningInfo.formfactor_ztol = parseScalar<double>(content[0]);
+        }
         else if(arg == "zdecomposition.states"){
             std::vector<arma::s64> states = parseLine<arma::s64>(content[0]);
             screeningInfo.zdecomposition_states = arma::ivec(states);
@@ -179,6 +188,32 @@ void ScreeningConfiguration::checkContentCoherence(){
     }
     if((screeningInfo.decoupleHoppings || screeningInfo.decoupleLocalFields) && screeningInfo.screeningMode != "q2d_atomic"){
         throw std::invalid_argument("'decouple.hoppings' and 'decouple.localfields' require screening.mode = q2d_atomic.");
+    }
+    const bool formfactor = !screeningInfo.formfactor_file.empty();
+    if(!formfactor && !std::isnan(screeningInfo.formfactor_ztol)){
+        throw std::invalid_argument("'formfactor.ztol' needs 'formfactor.file'.");
+    }
+    if(formfactor){
+        if(screeningInfo.screeningMode != "q2d_atomic" && screeningInfo.screeningMode != "q2d_averaged"){
+            throw std::invalid_argument("'formfactor.file' requires screening.mode = q2d_atomic or q2d_averaged, not '" +
+                                        screeningInfo.screeningMode + "'.");
+        }
+        if(std::isnan(screeningInfo.formfactor_ztol)){
+            screeningInfo.formfactor_ztol = 0.01;
+        }
+        if(!std::isfinite(screeningInfo.formfactor_ztol) || screeningInfo.formfactor_ztol <= 0){
+            throw std::invalid_argument("'formfactor.ztol' must be positive (Angstrom).");
+        }
+        // The q2d_averaged BSE contracts Wbar with plain 2D pair densities, which carry no
+        // orbital form factor; mixing the two is not defined, so it is refused.
+        if(screeningInfo.screeningMode == "q2d_averaged" && screeningInfo.function == "exciton"){
+            throw std::invalid_argument("'formfactor.file' with q2d_averaged supports the dielectric functions only, "
+                                        "not function = exciton; use q2d_atomic for the BSE.");
+        }
+        if(zdecomposition){
+            throw std::invalid_argument("'zdecomposition.states' is not available with 'formfactor.file': "
+                                        "it decomposes by atomic plane, the form factor works in channels.");
+        }
     }
 };
 
