@@ -138,6 +138,7 @@ do ialpha=1,3
   end do
 end do
 
+if (nw > 0) then
 !write frequency dependent conductivity
 open(50,file=file_name_sp)
 open(60,file=file_name_ex)
@@ -212,6 +213,7 @@ end do
 
 close(50)
 close(60)
+end if
 
 ! Oscillator stregth: append name to exciton spectra
 ! assume file_name_ex has been set, e.g. 'some_file.dat'
@@ -476,9 +478,16 @@ character(100) file_name_ex
 open(unit=10, file='kubo_w.in', status='old', iostat=iostat_var)
 
 if (iostat_var /= 0) then
-    print *, "Error: File 'kubo_w.in' does not exist or could not be opened."
-    ! Handle the error, e.g., by stopping the program or taking other actions
-    stop
+    ! No conductivity (nw = 0), but the oscillator strengths are still written
+    print *, "File 'kubo_w.in' not found: writing only the exciton oscillator strengths."
+    nw = 0
+    w0 = 0.0d0
+    wrange = 0.0d0
+    eta = 1.0d0
+    type_broad = 'lorentzian'
+    file_name_sp = 'kubo_sp.dat'
+    file_name_ex = 'kubo_ex.dat'
+    return
 else
     print *, "File 'kubo_w.in' opened successfully."
 end if
