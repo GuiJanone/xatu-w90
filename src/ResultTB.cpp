@@ -545,7 +545,7 @@ void ResultTB::writeRealspaceAmplitude(const arma::cx_vec& statecoefs, int holeI
                                      const arma::rowvec& holeCell, FILE* textfile, int ncells){
 
     arma::rowvec holePosition = system->motif.row(holeIndex).subvec(0, 2) + holeCell;
-    fprintf(textfile, "%11.8lf\t%11.8lf\t%14.11lf\n", holePosition(0), holePosition(1), 0.0);
+    fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\n", holePosition(0), holePosition(1), holePosition(2));
 
     double radius = arma::norm(system->bravaisLattice.row(0)) * ncells;
     arma::mat cellCombinations = system->truncateSupercell(exciton->ncell, radius);
@@ -569,8 +569,8 @@ void ResultTB::writeRealspaceAmplitude(const arma::cx_vec& statecoefs, int holeI
         for(unsigned int atomIndex = 0; atomIndex < system->motif.n_rows; atomIndex++){
             int idx = atomIndex + cellIndex*system->motif.n_rows;
             arma::rowvec position = system->motif.row(atomIndex).subvec(0, 2) + cell;
-            fprintf(textfile, "%11.8lf\t%11.8lf\t%14.11lf\n",
-                            position(0), position(1), coefs(idx));
+            fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%14.11lf\n",
+                            position(0), position(1), position(2), coefs(idx));
         }
     }
     fprintf(textfile, "#\n");                              

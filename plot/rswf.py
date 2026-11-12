@@ -47,7 +47,7 @@ for line in lines:
     lineData = line.split()
     x.append(float(lineData[0]))
     y.append(float(lineData[1]))
-    eDensity.append(float(lineData[2]))
+    eDensity.append(float(lineData[3]))
 
 xArray = np.array(xArray)
 yArray = np.array(yArray)
