@@ -206,9 +206,10 @@ void ExcitonTB::printLayers() const {
 /*
  * Method to verify that the potentials agree with the screening file.
  * @details The rpa potential needs a screening file, and an exciton calculation with a screening file
- * needs the rpa potential in the direct term. The exchange term then uses the bare interaction
- * (exchange.potential coulomb): screening it with the same RPA would include the BSE transitions both
- * explicitly and through W. The slab-averaged modes have no bare exchange kernel yet.
+ * needs the rpa potential in the direct term. The exchange term cannot use that W, which would include
+ * the BSE transitions both explicitly and through the screening. It uses the Keldysh model (any mode),
+ * the bare interaction (2d, q2d_atomic) or, in q2d_atomic, the interaction screened only by the
+ * transitions outside the BSE window (crpa). The slab-averaged modes have no bare exchange kernel yet.
  * @return void
 */
 void ExcitonTB::verifypotential(){
@@ -222,13 +223,22 @@ void ExcitonTB::verifypotential(){
             std::cout << "You have provided a screening file, yet you have not chosen the rpa potential." << std::endl;
             exit(1);
         }
-        if (this->exchange && this->exchangePotential_ != "coulomb") {
-            std::cout << "With rpa screening the exchange term uses the bare interaction: set exchange.potential coulomb." << std::endl;
+        if (this->exchange && this->exchangePotential_ == "coulomb" &&
+            (this->screeningMode_ == "q2d_averaged" || this->screeningMode_ == "q2d_legacy")) {
+            std::cout << "The bare exchange term is not implemented for screening.mode " << this->screeningMode_
+                      << ": it needs the bare interaction averaged over the slab. Use exchange.potential keldysh, "
+                      << "or screening.mode 2d or q2d_atomic." << std::endl;
             exit(1);
         }
-        if (this->exchange && (this->screeningMode_ == "q2d_averaged" || this->screeningMode_ == "q2d_legacy")) {
-            std::cout << "The exchange term is not implemented for screening.mode " << this->screeningMode_
-                      << ": it needs the bare interaction averaged over the slab. Use 2d or q2d_atomic." << std::endl;
+    }
+    if (this->exchange && this->exchangePotential_ == "crpa") {
+        if (this->potential_ != "rpa" || this->screeningMode_ != "q2d_atomic") {
+            std::cout << "exchange.potential crpa needs the rpa potential with screening.mode q2d_atomic." << std::endl;
+            exit(1);
+        }
+        // The window is excluded from the screening by band index, which must label the same bands there.
+        if (this->decoupleHoppings_) {
+            std::cout << "exchange.potential crpa is not available with decouple.hoppings." << std::endl;
             exit(1);
         }
     }
@@ -3321,6 +3331,14 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
                 this->computeAtomicRegularization();
                 this->buildAtomicWStack();
             }
+            // Rebuilt on every assembly: it depends on Q and the band window, which change without invalidating caches.
+            if (this->exchange && this->exchangePotential_ == "crpa") {
+                std::cout << "Computing the exchange interaction at Q screened by the transitions outside the BSE window" << std::endl;
+                this->ensureAuxiliaryKStates();
+                this->screeningCache_.atomicExchangeW = this->computeAtomicAtQ(this->Q, true).W;
+                this->eigveckStack_.reset(); this->eigvalkStack_.reset();
+                this->eigveckqStack_.reset(); this->eigvalkqStack_.reset();
+            }
         }
         else if (this->potential_ == "rpa" && this->screeningMode_ == "q2d_averaged") {
             // rpaFT indexes Wbar slices by q = k - k' on the full mesh, so they must be exactly that mesh.
@@ -3400,9 +3418,13 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
             arma::rowvec k2 = system->kpoints.row(k2_index);
             D = reciprocalInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q, k, k2, k + Q, k2 + Q, this->potential_, this->nReciprocalVectors);
             if(this->exchange){
-                X = this->screeningMode_ == "q2d_atomic" && this->potential_ == "rpa"
-                    ? atomicExchangeTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k)
-                    : reciprocalInteractionTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k, this->exchangePotential_, this->nReciprocalVectors);
+                const bool atomic = this->screeningMode_ == "q2d_atomic" && this->potential_ == "rpa";
+                if (atomic && this->exchangePotential_ == "crpa")
+                    X = atomicScreenedExchangeTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k);
+                else if (atomic && this->exchangePotential_ == "coulomb")
+                    X = atomicExchangeTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k);
+                else
+                    X = reciprocalInteractionTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k, this->exchangePotential_, this->nReciprocalVectors);
             }
         }
         

@@ -194,11 +194,12 @@ void ExcitonConfiguration::checkContentCoherence(){
     if (!potentialFound){
         throw std::invalid_argument("Specified 'potential' not supported. Use 'keldysh', 'coulomb' or 'rpa'");
     }
-    // The exchange term comes from the Hartree potential and uses the bare interaction; the RPA
-    // screening would include the BSE transitions themselves, so there is no 'rpa' exchange.
-    if (excitonInfo.exchange && excitonInfo.exchangePotential != "keldysh" && excitonInfo.exchangePotential != "coulomb"){
-        throw std::invalid_argument("Specified 'exchange.potential' not supported. Use 'coulomb' (bare, required with "
-                                    "rpa screening) or 'keldysh'.");
+    // The RPA W would include the BSE transitions themselves, so there is no 'rpa' exchange; 'crpa'
+    // screens the bare interaction only with the transitions outside the BSE window (q2d_atomic).
+    if (excitonInfo.exchange && excitonInfo.exchangePotential != "keldysh" && excitonInfo.exchangePotential != "coulomb"
+        && excitonInfo.exchangePotential != "crpa"){
+        throw std::invalid_argument("Specified 'exchange.potential' not supported. Use 'keldysh', 'coulomb' (bare) "
+                                    "or 'crpa' (q2d_atomic, screened by the bands outside the BSE window).");
     }
     if (excitonInfo.mode != "realspace" && excitonInfo.mode != "reciprocalspace"){
         throw std::invalid_argument("Invalid mode. Use 'realspace' or 'reciprocalspace'");

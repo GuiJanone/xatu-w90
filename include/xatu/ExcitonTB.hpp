@@ -81,6 +81,8 @@ struct ScreeningCache {
     // atomicV is the bare kernel at the same q points, kept alongside atomicW only when the
     // z-plane diagnostic is requested, so it can contract with it without a second solve.
     std::vector<arma::cx_mat> atomicW, atomicV;
+    // Exchange interaction at the exciton Q, screened only by transitions outside the BSE window.
+    arma::cx_mat atomicExchangeW;
     bool atomicReady = false;
 };
 
@@ -346,8 +348,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Shared by both z-resolved density factors; see the definition for w(a).
         arma::cx_vec blochAtomOrbitalAmplitudes(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, bool) const;
         arma::cx_vec blochAtomicDensityFactor(const arma::cx_vec&, const arma::rowvec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, bool applyGaugeConversion = true) const;
-        arma::cx_mat computeAtomicPolarizability(const arma::rowvec&);
-        AtomicScreeningResult computeAtomicAtQ(const arma::rowvec&);
+        arma::cx_mat computeAtomicPolarizability(const arma::rowvec&, bool excludeBSEWindow = false);
+        AtomicScreeningResult computeAtomicAtQ(const arma::rowvec&, bool exchangeKernel = false);
         // Bare Coulomb kernel c(|q+G|) exp(-|q+G| |z-z'|) in g*nZ+i order, shared by both
         // z-resolved backends: nothing in it is specific to atomic planes. Uses
         // trunreciprocalLattice_, which is what every caller passed anyway. Nonzero widths
@@ -363,6 +365,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr, arma::cx_mat* bareResolved = nullptr, std::complex<double>* bareTerm = nullptr);
         // Exchange term of the q2d_atomic BSE with the bare interaction between atomic planes.
         std::complex<double> atomicExchangeTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&) const;
+        std::complex<double> atomicScreenedExchangeTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&) const;
+        arma::mat atomicExchangeHead() const;
         void buildAuxiliaryMesh();
         void ensureAuxiliaryKStates();
         // Bands entering the screening polarizability; see decouple.hoppings.

@@ -183,11 +183,24 @@ arma::cx_mat ExcitonTB::bareCoulombKernel(const arma::rowvec& q, const arma::vec
     return atomicCoulombKernel(k,c,z,zp,sz,szp);
 }
 
-AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q) {
+/**
+ * Atomic-plane screening at momentum q.
+ * @param exchangeKernel Build the interaction of the crpa exchange instead of the direct-term W: the
+ * polarizability leaves out the BSE window, whose transitions the BSE already treats explicitly, and
+ * the singular block q + G = 0 holds the finite part of the bare kernel (atomicExchangeHead), the
+ * part that acts on neutral transition densities, instead of zero.
+ */
+AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q, bool exchangeKernel) {
     ensureAtomicPlanes();
     if (eigvalKStack_.is_empty())
         throw std::runtime_error("Call initializeHamiltonian after configuring atomic screening.");
-    const arma::cx_mat B=bareCoulombKernel(q,atomicChannelZ_,atomicChannelZ_,atomicChannelSigmaZ_,atomicChannelSigmaZ_);
+    arma::cx_mat B=bareCoulombKernel(q,atomicChannelZ_,atomicChannelZ_,atomicChannelSigmaZ_,atomicChannelSigmaZ_);
+    if (exchangeKernel) {
+        const arma::uword n=atomicChannelZ_.n_elem;
+        for (arma::uword g=0; g<trunreciprocalLattice_.n_rows; ++g)
+            if (arma::norm(q+trunreciprocalLattice_.row(g))<1e-7)
+                B.submat(g*n,g*n,g*n+n-1,g*n+n-1)=arma::conv_to<arma::cx_mat>::from(atomicExchangeHead());
+    }
     const arma::uword nk=nk_aux_, dim=system_->basisdim;
     eigveckqStack_.set_size(dim,dim,nk);
     eigvalkqStack_.set_size(dim,nk);
@@ -202,7 +215,7 @@ AtomicScreeningResult ExcitonTB::computeAtomicAtQ(const arma::rowvec& q) {
         eigveckqStack_.slice(ik)=U;
     }
     checkDecoupledWindow(eigvalkqStack_);
-    const arma::cx_mat P=computeAtomicPolarizability(q);
+    const arma::cx_mat P=computeAtomicPolarizability(q,exchangeKernel);
     if (!decoupleLocalFields_) return solveAtomicScreening(P,B);
 
     // Layers screen each other only through the in-plane average of the potential: the
@@ -456,7 +469,7 @@ arma::cx_vec ExcitonTB::blochAtomicDensityFactor(const arma::cx_vec& coefs1,
     return density;
 }
 
-arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q) {
+arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q, bool excludeBSEWindow) {
     const arma::mat& reciprocalVectors = trunreciprocalLattice_;
     const int nGs = reciprocalVectors.n_rows;
     const int Nz = atomicChannelZ_.n_elem;
@@ -474,6 +487,13 @@ arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q) {
     const int nTasks = nTransC * nTransV * nk_int;
     const int max_threads = omp_get_max_threads();
 
+    // Band pairs (v,c) of the BSE window, skipped when excludeBSEWindow is set.
+    arma::umat inWindow(system->basisdim, system->basisdim, arma::fill::zeros);
+    if (excludeBSEWindow)
+        for (arma::sword v : valenceBands_)
+            for (arma::sword c : conductionBands_)
+                inWindow(v, c) = 1;
+
     std::vector<arma::cx_mat> P_local;
     P_local.reserve(max_threads);
     for (int t = 0; t < max_threads; ++t) {
@@ -490,6 +510,7 @@ arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q) {
             const int tmp = task / nk_int;
             const int iv = nvbands - 1 - (tmp % nTransV);
             const int ic = nvbands + (tmp / nTransV);
+            if (inWindow(iv, ic)) continue;
             const arma::rowvec k = this->kpoints_aux.row(ik);
             const arma::rowvec kq = k + q;
             arma::cx_vec D_cv(Ntot, arma::fill::zeros);
@@ -666,12 +687,30 @@ std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coe
 };
 
 /**
+ * Finite part of the bare plane-resolved kernel at q + G = 0, C = e^2/(2 eps0 A_uc).
+ * @details v_ab(q) = C exp(-|q| |z_a - z_b|)/|q| = C/|q| - C |z_a - z_b| + O(q). The divergent C/|q|, and any
+ * constant added to the Green's function, multiply two neutral transition densities and drop out,
+ * leaving -C |z_a - z_b|: the electrostatic energy of the z-resolved densities. With Gaussian channel
+ * profiles |z_a - z_b| becomes the mean distance of the two profiles.
+ * @return Plane (channel) matrix, eV.
+ */
+arma::mat ExcitonTB::atomicExchangeHead() const {
+    const double C = ec*1E10/(2*eps0*system->unitCellArea);  // as in coulomb_2D_FT, eV Angstrom
+    const arma::vec& z = atomicChannelZ_;
+    const arma::vec& s = atomicChannelSigmaZ_;
+    arma::mat head(z.n_elem, z.n_elem);
+    for (arma::uword a = 0; a < z.n_elem; ++a)
+        for (arma::uword b = 0; b < z.n_elem; ++b)
+            head(a, b) = formFactor_ ? -C*gaussianMeanDistance(z(a) - z(b), std::sqrt(s(a)*s(a) + s(b)*s(b)))
+                                     : -C*std::abs(z(a) - z(b));
+    return head;
+}
+
+/**
  * Exchange term of the q2d_atomic BSE, with the bare interaction between atomic planes.
  * @details X = (1/N_k) sum_G sum_ab conj(rho_c^a) v_ab(Q + G) rho_v^b, with the plane-resolved transition
- * densities of the direct term and v_ab(q) = C exp(-|q| |z_a - z_b|)/|q|, C = e^2/(2 eps0 A_uc), over the
- * images Q + G of the exciton cutoff. At Q + G = 0 the divergent part C/|q|, and any constant added to the
- * Green's function, multiply two neutral transition densities and drop out, leaving the finite part
- * -C |z_a - z_b|: the electrostatic energy of the z-resolved transition densities.
+ * densities of the direct term and v_ab(q) = C exp(-|q| |z_a - z_b|)/|q| over the images Q + G of the
+ * exciton cutoff, and atomicExchangeHead at Q + G = 0.
  * Arguments in the order reciprocalInteractionTerm takes them for the exchange term.
  * @return Exchange term, eV.
  */
@@ -683,15 +722,10 @@ std::complex<double> ExcitonTB::atomicExchangeTerm(const arma::cx_vec& coefsK,
                                                    const arma::rowvec& k2,
                                                    const arma::rowvec& kQ,
                                                    const arma::rowvec& k2Q) const {
-    const double C = ec*1E10/(2*eps0*system->unitCellArea);  // as in coulomb_2D_FT, eV Angstrom
+    const double C = ec*1E10/(2*eps0*system->unitCellArea);
     const arma::vec& z = atomicChannelZ_;
     const arma::vec& s = atomicChannelSigmaZ_;
-    arma::mat distance(z.n_elem, z.n_elem), width(z.n_elem, z.n_elem);
-    for (arma::uword a = 0; a < z.n_elem; ++a)
-        for (arma::uword b = 0; b < z.n_elem; ++b) {
-            distance(a, b) = std::abs(z(a) - z(b));
-            width(a, b) = std::sqrt(s(a)*s(a) + s(b)*s(b));
-        }
+    const arma::mat head = atomicExchangeHead();
 
     double weight;
     std::complex<double> term = 0.0;
@@ -700,21 +734,53 @@ std::complex<double> ExcitonTB::atomicExchangeTerm(const arma::cx_vec& coefsK,
         const arma::cx_vec rho_c = blochAtomicDensityFactor(coefsK2Q, k2Q, coefsKQ, kQ, kQ, k2Q, G, false);
         const arma::cx_vec rho_v = blochAtomicDensityFactor(coefsK2, k2, coefsK, k, k, k2, G, false);
         const double q = arma::norm(k - k2 + G);
-        arma::mat v;
-        if (!formFactor_) v = q < 1E-7 ? arma::mat(-C*distance) : arma::mat(C*arma::exp(-q*distance)/q);
-        else {
-            // Gaussian channel profiles: exp(-q|dz|) -> F(q,dz,t), and the finite q = 0 part
-            // -C|dz| -> -C E|dz + noise|, the mean distance of the two profiles.
-            v.set_size(z.n_elem, z.n_elem);
+        arma::mat v(z.n_elem, z.n_elem);
+        if (q < 1E-7) v = head;
+        else
             for (arma::uword a = 0; a < z.n_elem; ++a)
                 for (arma::uword b = 0; b < z.n_elem; ++b)
-                    v(a, b) = q < 1E-7 ? -C*gaussianMeanDistance(z(a) - z(b), width(a, b))
-                                       : C*gaussianCoulombFactor(q, z(a) - z(b), width(a, b))/q;
-        }
+                    v(a, b) = formFactor_ ? C*gaussianCoulombFactor(q, z(a) - z(b), std::sqrt(s(a)*s(a) + s(b)*s(b)))/q
+                                          : C*std::exp(-q*std::abs(z(a) - z(b)))/q;
         term += weight*arma::cdot(rho_c, v*rho_v);
     }
 
     return term/static_cast<double>(totalCells);
+}
+
+/**
+ * Exchange term of the q2d_atomic BSE screened by the transitions outside the BSE window (crpa).
+ * @details X = (1/N_k) sum_GG' sum_ab conj(rho_c^a(Q + G)) W^out_ab(G, G') rho_v^b(Q + G'), with
+ * W^out = (1 - v P_out)^{-1} v at the exciton Q from computeAtomicAtQ(Q, true). The BSE couples the window
+ * transitions to each other through the bare v; folding the remaining transitions out screens it.
+ * With point orbitals the densities never decay with G, so the G != 0 terms grow with the cutoff
+ * without limit and only the long-range block Q + G = Q enters. With the orbital form factor the
+ * densities decay and every G of the exciton cutoff enters, as in the direct term.
+ * Arguments in the order reciprocalInteractionTerm takes them for the exchange term.
+ * @return Exchange term, eV.
+ */
+std::complex<double> ExcitonTB::atomicScreenedExchangeTerm(const arma::cx_vec& coefsK,
+                                                           const arma::cx_vec& coefsK2,
+                                                           const arma::cx_vec& coefsKQ,
+                                                           const arma::cx_vec& coefsK2Q,
+                                                           const arma::rowvec& k,
+                                                           const arma::rowvec& k2,
+                                                           const arma::rowvec& kQ,
+                                                           const arma::rowvec& k2Q) const {
+    const arma::cx_mat& W = screeningCache_.atomicExchangeW;
+    const arma::uword Nz = atomicChannelZ_.n_elem;
+    if (W.n_rows != trunreciprocalLattice_.n_rows*Nz)
+        throw std::runtime_error("q2d_atomic crpa exchange: W^out was not prepared before the BSE loop.");
+    // G = 0 is the first row of the truncated lattice.
+    const arma::uword nGs = formFactor_ ? static_cast<arma::uword>(nReciprocalVectors) : 1;
+
+    arma::cx_vec rho_c(W.n_rows, arma::fill::zeros), rho_v(W.n_rows, arma::fill::zeros);
+    for (arma::uword ig = 0; ig < nGs; ++ig) {
+        const arma::rowvec G = trunreciprocalLattice_.row(ig);
+        rho_c.subvec(ig*Nz, ig*Nz + Nz - 1) = blochAtomicDensityFactor(coefsK2Q, k2Q, coefsKQ, kQ, kQ, k2Q, G, false);
+        rho_v.subvec(ig*Nz, ig*Nz + Nz - 1) = blochAtomicDensityFactor(coefsK2, k2, coefsK, k, k, k2, G, false);
+    }
+
+    return arma::cdot(rho_c, W*rho_v)/static_cast<double>(totalCells);
 }
 
 /**
