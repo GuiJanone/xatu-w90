@@ -3364,6 +3364,14 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         this->imageGVectors_ = system_->truncateReciprocalSupercell(this->Gc_exciton_ + 2*qmax);
     }
     HBS_ = arma::zeros<cx_mat>(basisDimBSE, basisDimBSE);
+    // q2d_atomic: the direct term, minus the crpa exchange, is built here k pair by k pair and read in the loop below.
+    const bool atomicKernel = this->mode == "reciprocalspace" && this->potential_ == "rpa" && this->screeningMode_ == "q2d_atomic";
+    const bool crpaExchange = atomicKernel && this->exchange && this->exchangePotential_ == "crpa";
+    if (atomicKernel) {
+        this->atomicDirectKernel(basisStates, HBS_);
+        if (crpaExchange) this->subtractAtomicScreenedExchange(basisStates, HBS_);
+    }
+    const bool needCoefficients = !atomicKernel || (this->exchange && !crpaExchange);
     
     // To be able to parallelize over the triangular matrix, we build
     uint64_t loopLength = basisDimBSE*(basisDimBSE + 1)/2.;
@@ -3391,7 +3399,8 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         uint32_t k2Q_index = k2_index;
 
         // Using the atomic gauge
-        if(gauge == "atomic"){
+        if(!needCoefficients){}
+        else if(gauge == "atomic"){
             coefsK = system_->latticeToAtomicGauge(eigvecKStack.slice(k_index).col(v), system->kpoints.row(k_index));
             coefsKQ = system_->latticeToAtomicGauge(eigvecKQStack.slice(kQ_index).col(c), system->kpoints.row(kQ_index));
             coefsK2 = system_->latticeToAtomicGauge(eigvecKStack.slice(k2_index).col(v2), system->kpoints.row(k2_index));
@@ -3416,12 +3425,9 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         else if (mode == "reciprocalspace"){
             arma::rowvec k = system->kpoints.row(k_index);
             arma::rowvec k2 = system->kpoints.row(k2_index);
-            D = reciprocalInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q, k, k2, k + Q, k2 + Q, this->potential_, this->nReciprocalVectors);
-            if(this->exchange){
-                const bool atomic = this->screeningMode_ == "q2d_atomic" && this->potential_ == "rpa";
-                if (atomic && this->exchangePotential_ == "crpa")
-                    X = atomicScreenedExchangeTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k);
-                else if (atomic && this->exchangePotential_ == "coulomb")
+            D = atomicKernel ? HBS_(i, j) : reciprocalInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q, k, k2, k + Q, k2 + Q, this->potential_, this->nReciprocalVectors);
+            if(this->exchange && !crpaExchange){
+                if (atomicKernel && this->exchangePotential_ == "coulomb")
                     X = atomicExchangeTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k);
                 else
                     X = reciprocalInteractionTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k, this->exchangePotential_, this->nReciprocalVectors);

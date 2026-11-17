@@ -4,6 +4,7 @@
 #include <sstream>
 #include <iomanip>
 #include <cmath>
+#include <algorithm>
 
 namespace xatu {
 void ExcitonTB::ensureAtomicPlanes() {
@@ -471,21 +472,50 @@ arma::cx_vec ExcitonTB::blochAtomicDensityFactor(const arma::cx_vec& coefs1,
 
 arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q, bool excludeBSEWindow) {
     const arma::mat& reciprocalVectors = trunreciprocalLattice_;
-    const int nGs = reciprocalVectors.n_rows;
-    const int Nz = atomicChannelZ_.n_elem;
-    const int Ntot = nGs * Nz;
+    const arma::uword nGs = reciprocalVectors.n_rows;
+    const arma::uword Nz = atomicChannelZ_.n_elem;
+    const arma::uword dim = system->basisdim;
     const uint nk = this->nk_aux;
 
     if (this->eigveckqStack_.is_empty() || this->eigvalkqStack_.is_empty()) {
         throw std::runtime_error("H(k+q) must be diagonalized before computing atomic polarizability.");
     }
 
+    // The density of a transition is D = S z: z(alpha) = conj(c1(alpha)) c2(alpha) depends on k,
+    // S = f_alpha(|q+G|) exp(-i (q+G).t_alpha) on the orbital's channel does not. Hence
+    // P = S M S^dagger with M = sum_k,t z_t z_t^dagger / dE_t, the same sum regrouped. Orbitals
+    // with the same atom, channel and width share a column of S and are summed first ("sites").
+    arma::uvec orbitalSite(dim);
+    std::vector<arma::uword> siteAtom, siteChannel, siteOrbital;
+    for (int a = 0, alpha = 0; a < system->natoms; ++a) {
+        for (arma::uword o = 0; o < system->orbitals(system->motif(a, 3)); ++o, ++alpha) {
+            const arma::uword channel = formFactor_ ? orbitalChannel_(alpha) : atomPlaneIndex_(a);
+            arma::uword s = 0;
+            while (s < siteAtom.size() && !(siteAtom[s] == static_cast<arma::uword>(a) && siteChannel[s] == channel &&
+                   (!formFactor_ || orbitalSigmaPar2_(siteOrbital[s]) == orbitalSigmaPar2_(alpha)))) ++s;
+            if (s == siteAtom.size()) { siteAtom.push_back(a); siteChannel.push_back(channel); siteOrbital.push_back(alpha); }
+            orbitalSite(alpha) = s;
+        }
+    }
+    const arma::uword nSites = siteAtom.size();
+
+    // The atomic gauge multiplies conj(c1) c2 by exp(i k.t) exp(-i (k+q).t) = exp(-i q.t), also k-independent.
+    const bool atomicGauge = this->gauge == "atomic";
+    arma::cx_mat S(nGs*Nz, nSites, arma::fill::zeros);
+    for (arma::uword ig = 0; ig < nGs; ++ig) {
+        const arma::rowvec K = q + reciprocalVectors.row(ig);
+        for (arma::uword s = 0; s < nSites; ++s) {
+            const arma::rowvec t = system->motif.row(siteAtom[s]).subvec(0, 2);
+            std::complex<double> value = std::exp(std::complex<double>(0, -arma::dot(K, t)));
+            if (atomicGauge) value *= std::exp(std::complex<double>(0, -arma::dot(q, t)));
+            if (formFactor_) value *= std::exp(-0.5*arma::dot(K, K)*orbitalSigmaPar2_(siteOrbital[s]));
+            S(ig*Nz + siteChannel[s], s) = value;
+        }
+    }
+
     const int nvbands = system->fermiLevel + 1;
     const int nTransC = this->nconductionbands_;
     const int nTransV = this->nvalencebands_;
-    const int nk_int = static_cast<int>(nk);
-    const int nTasks = nTransC * nTransV * nk_int;
-    const int max_threads = omp_get_max_threads();
 
     // Band pairs (v,c) of the BSE window, skipped when excludeBSEWindow is set.
     arma::umat inWindow(system->basisdim, system->basisdim, arma::fill::zeros);
@@ -494,60 +524,51 @@ arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q, bool 
             for (arma::sword c : conductionBands_)
                 inWindow(v, c) = 1;
 
-    std::vector<arma::cx_mat> P_local;
-    P_local.reserve(max_threads);
-    for (int t = 0; t < max_threads; ++t) {
-        P_local.emplace_back(Ntot, Ntot, arma::fill::zeros);
-    }
+    const int max_threads = omp_get_max_threads();
+    std::vector<arma::cx_mat> M_local(max_threads, arma::cx_mat(nSites, nSites, arma::fill::zeros));
 
     #pragma omp parallel
     {
-        arma::cx_mat& Pi_private = P_local[omp_get_thread_num()];
+        arma::cx_mat Z(nSites, 2*nTransV*nTransC);
+        arma::cx_rowvec weight(2*nTransV*nTransC);
+        arma::cx_mat& M = M_local[omp_get_thread_num()];
 
         #pragma omp for schedule(dynamic)
-        for (int task = 0; task < nTasks; ++task) {
-            const int ik = task % nk_int;
-            const int tmp = task / nk_int;
-            const int iv = nvbands - 1 - (tmp % nTransV);
-            const int ic = nvbands + (tmp / nTransV);
-            if (inWindow(iv, ic)) continue;
-            const arma::rowvec k = this->kpoints_aux.row(ik);
-            const arma::rowvec kq = k + q;
-            arma::cx_vec D_cv(Ntot, arma::fill::zeros);
-            arma::cx_vec D_vc(Ntot, arma::fill::zeros);
-
-            for (int iG = 0; iG < nGs; ++iG) {
-                const arma::rowvec G = reciprocalVectors.row(iG);
-                const arma::cx_vec Dz_cv = blochAtomicDensityFactor(
-                    eigveckStack_.slice(ik).col(ic), k,
-                    eigveckqStack_.slice(ik).col(iv), kq,
-                    kq, k, G);
-                const arma::cx_vec Dz_vc = blochAtomicDensityFactor(
-                    eigveckStack_.slice(ik).col(iv), k,
-                    eigveckqStack_.slice(ik).col(ic), kq,
-                    kq, k, G);
-
-                for (int iz = 0; iz < Nz; ++iz) {
-                    D_cv((iG * Nz + iz)) = Dz_cv(iz);
-                    D_vc((iG * Nz + iz)) = Dz_vc(iz);
+        for (int ik = 0; ik < static_cast<int>(nk); ++ik) {
+            const arma::cx_mat& Uk = eigveckStack_.slice(ik);
+            const arma::cx_mat& Ukq = eigveckqStack_.slice(ik);
+            const arma::vec& Ek = eigvalkStack_.col(ik);
+            const arma::vec& Ekq = eigvalkqStack_.col(ik);
+            Z.zeros();
+            arma::uword col = 0;
+            for (int jc = 0; jc < nTransC; ++jc) {
+                for (int jv = 0; jv < nTransV; ++jv) {
+                    const int iv = nvbands - 1 - jv, ic = nvbands + jc;
+                    if (inWindow(iv, ic)) continue;
+                    // c at k with v at k+q, then v at k with c at k+q
+                    for (arma::uword alpha = 0; alpha < dim; ++alpha) {
+                        Z(orbitalSite(alpha), col) += std::conj(Uk(alpha, ic))*Ukq(alpha, iv);
+                        Z(orbitalSite(alpha), col + 1) += std::conj(Uk(alpha, iv))*Ukq(alpha, ic);
+                    }
+                    weight(col) = 1.0/(Ekq(iv) - Ek(ic));
+                    weight(col + 1) = 1.0/(Ek(iv) - Ekq(ic));
+                    col += 2;
                 }
             }
-
-            const std::complex<double> denom_A = eigvalkqStack_.col(ik)(iv) - eigvalkStack_.col(ik)(ic);
-            const std::complex<double> denom_B = eigvalkStack_.col(ik)(iv) - eigvalkqStack_.col(ik)(ic);
-            Pi_private += (D_cv * D_cv.t()) / denom_A;
-            Pi_private += (D_vc * D_vc.t()) / denom_B;
+            if (col == 0) continue;
+            const arma::cx_mat Zt = Z.head_cols(col);
+            M += (Zt.each_row() % weight.head(col)) * Zt.t();
         }
     }
 
-    arma::cx_mat P(Ntot, Ntot, arma::fill::zeros);
-    for (const arma::cx_mat& Pi_private : P_local) {
-        P += Pi_private;
-    }
+    arma::cx_mat M(nSites, nSites, arma::fill::zeros);
+    for (const arma::cx_mat& M_private : M_local) M += M_private;
+    arma::cx_mat P = S * M * S.t();
     P *= static_cast<double>(this->g_s) / static_cast<double>(nk);
 
     return P;
 }
+
 std::complex<double> ExcitonTB::atomicRPAInteractionTerm(const arma::cx_vec& coefsK,
                                                             const arma::cx_vec& coefsK2,
                                                             const arma::cx_vec& coefsKQ,
@@ -748,39 +769,150 @@ std::complex<double> ExcitonTB::atomicExchangeTerm(const arma::cx_vec& coefsK,
 }
 
 /**
- * Exchange term of the q2d_atomic BSE screened by the transitions outside the BSE window (crpa).
- * @details X = (1/N_k) sum_GG' sum_ab conj(rho_c^a(Q + G)) W^out_ab(G, G') rho_v^b(Q + G'), with
- * W^out = (1 - v P_out)^{-1} v at the exciton Q from computeAtomicAtQ(Q, true). The BSE couples the window
- * transitions to each other through the bare v; folding the remaining transitions out screens it.
+ * BSE coefficients of one band at one k point, as BShamiltonian takes them: in the atomic gauge
+ * with the phase of k, also for the k + Q stack.
+ */
+arma::cx_vec ExcitonTB::bseCoefficients(const arma::cx_cube& stack, arma::uword kIndex, int column) const {
+    if (gauge == "atomic")
+        return system_->latticeToAtomicGauge(stack.slice(kIndex).col(column), system->kpoints.row(kIndex));
+    return stack.slice(kIndex).col(column);
+}
+
+/**
+ * Direct term of the q2d_atomic BSE, atomicRPAInteractionTerm for every element i <= j of a basis.
+ * @details For a pair of k points the densities depend only on the band pairs (c, c') and (v, v'), so
+ * each is built once and all elements of the pair come from one product Rc^dagger W Rv. Equal to the
+ * element-by-element term up to round-off.
+ * @param basis BSE basis rows {v, c, k}.
+ * @param K Receives D(i, j) for i <= j; other entries are left as they are.
+ */
+void ExcitonTB::atomicDirectKernel(const arma::imat& basis, arma::cx_mat& K) {
+    const arma::uword Nz = atomicChannelZ_.n_elem;
+    const arma::uword nGs = static_cast<arma::uword>(nReciprocalVectors);
+    const arma::uword Ntot = trunreciprocalLattice_.n_rows*Nz;
+    if (nGs > trunreciprocalLattice_.n_rows)
+        throw std::runtime_error("q2d_atomic BSE: requested nGs exceeds available reciprocal vectors.");
+    if (!screeningCache_.atomicReady)
+        throw std::runtime_error("q2d_atomic BSE internal state error: W stack was not prepared before the BSE.");
+
+    const arma::uword N = basis.n_rows;
+    std::vector<int> vcol(N), ccol(N);
+    std::vector<std::vector<arma::uword>> rowsOfK(system->nk);
+    for (arma::uword i = 0; i < N; ++i) {
+        vcol[i] = bandToIndex.at(basis(i, 0));
+        ccol[i] = bandToIndex.at(basis(i, 1));
+        rowsOfK[basis(i, 2)].push_back(i);
+    }
+    // Only the k pairs holding some i <= j: with createBasis (sorted by k) those with k <= k'.
+    std::vector<std::pair<arma::uword, arma::uword>> pairs;
+    for (arma::uword ka = 0; ka < rowsOfK.size(); ++ka)
+        for (arma::uword kb = 0; kb < rowsOfK.size(); ++kb)
+            if (!rowsOfK[ka].empty() && !rowsOfK[kb].empty() && rowsOfK[ka].front() <= rowsOfK[kb].back())
+                pairs.emplace_back(ka, kb);
+
+    auto bandsOf = [](const std::vector<arma::uword>& rows, const std::vector<int>& col) {
+        std::vector<int> bands;
+        for (arma::uword i : rows) bands.push_back(col[i]);
+        std::sort(bands.begin(), bands.end());
+        bands.erase(std::unique(bands.begin(), bands.end()), bands.end());
+        return bands;
+    };
+    auto position = [](const std::vector<int>& bands, int band) {
+        return static_cast<arma::uword>(std::lower_bound(bands.begin(), bands.end(), band) - bands.begin());
+    };
+
+    #pragma omp parallel for schedule(dynamic)
+    for (arma::uword p = 0; p < pairs.size(); ++p) {
+        const arma::uword ka = pairs[p].first, kb = pairs[p].second;
+        const std::vector<arma::uword>& A = rowsOfK[ka];
+        const std::vector<arma::uword>& B = rowsOfK[kb];
+        const arma::rowvec k = system->kpoints.row(ka), k2 = system->kpoints.row(kb);
+        const arma::rowvec kQ = k + Q, k2Q = k2 + Q;
+
+        const arma::rowvec k_dif = k - k2;
+        const int k_eff_index = system_->findEquivalentPointBZ(k_dif, ncell);
+        if (k_eff_index < 0 || static_cast<size_t>(k_eff_index) >= screeningCache_.atomicW.size() ||
+            static_cast<arma::uword>(k_eff_index) >= system_->meshBZ.n_rows)
+            throw std::runtime_error("q2d_atomic BSE: invalid screening q index.");
+        const arma::rowvec k_eff = system_->meshBZ.row(k_eff_index);
+        const arma::rowvec g = Gc_exciton_ < 1E-6 ? arma::rowvec(3, arma::fill::zeros) : arma::rowvec(k_dif - k_eff);
+        const arma::cx_mat& W = screeningCache_.atomicW[k_eff_index];
+        if (W.n_rows != Ntot || W.n_cols != Ntot)
+            throw std::runtime_error("q2d_atomic BSE: W dimension does not match nGs_screening*Nz.");
+
+        const std::vector<int> cA = bandsOf(A, ccol), cB = bandsOf(B, ccol), vA = bandsOf(A, vcol), vB = bandsOf(B, vcol);
+        // Columns (a, b) -> a*|B bands| + b, with the density of atomicRPAInteractionTerm.
+        auto densities = [&](const arma::cx_cube& stack, const std::vector<int>& bandsA, const std::vector<int>& bandsB,
+                             const arma::rowvec& pA, const arma::rowvec& pB) {
+            arma::cx_mat R(Ntot, bandsA.size()*bandsB.size(), arma::fill::zeros);
+            for (arma::uword b = 0; b < bandsB.size(); ++b) {
+                const arma::cx_vec coefsB = bseCoefficients(stack, kb, bandsB[b]);
+                for (arma::uword a = 0; a < bandsA.size(); ++a) {
+                    const arma::cx_vec coefsA = bseCoefficients(stack, ka, bandsA[a]);
+                    for (arma::uword ig = 0; ig < nGs; ++ig)
+                        R.col(a*bandsB.size() + b).subvec(ig*Nz, ig*Nz + Nz - 1) =
+                            blochAtomicDensityFactor(coefsB, pB, coefsA, pA, pA, pB, trunreciprocalLattice_.row(ig) - g, false);
+                }
+            }
+            return R;
+        };
+        const arma::cx_mat Rc = densities(eigvecKQStack, cA, cB, kQ, k2Q);
+        const arma::cx_mat Rv = densities(eigvecKStack, vA, vB, k, k2);
+
+        arma::cx_mat D = Rc.t()*(W*Rv);
+        // The scalar q = 0 head enters only through the G = 0 block.
+        if (arma::norm(k_eff) < 1E-7)
+            D += W00_at_0_*(arma::sum(Rc.head_rows(Nz), 0).t()*arma::sum(Rv.head_rows(Nz), 0));
+        D /= static_cast<double>(totalCells);
+        if (!D.is_finite())
+            throw std::runtime_error("q2d_atomic BSE: non-finite screened interaction term.");
+
+        for (arma::uword i : A)
+            for (arma::uword j : B)
+                if (i <= j)
+                    K(i, j) = D(position(cA, ccol[i])*cB.size() + position(cB, ccol[j]),
+                                position(vA, vcol[i])*vB.size() + position(vB, vcol[j]));
+    }
+}
+
+/**
+ * Exchange term of the q2d_atomic BSE screened by the transitions outside the BSE window (crpa),
+ * subtracted from K for the whole basis.
+ * @details X_ij = (1/N_k) sum_GG' sum_ab conj(rho_i^a(Q + G)) W^out_ab(G, G') rho_j^b(Q + G'), with
+ * W^out = (1 - v P_out)^{-1} v at the exciton Q from computeAtomicAtQ(Q, true) and rho_i the transition
+ * density of basis row i. The element depends on i and j only through rho_i and rho_j, so X = R^dagger W R.
  * With point orbitals the densities never decay with G, so the G != 0 terms grow with the cutoff
  * without limit and only the long-range block Q + G = Q enters. With the orbital form factor the
  * densities decay and every G of the exciton cutoff enters, as in the direct term.
- * Arguments in the order reciprocalInteractionTerm takes them for the exchange term.
- * @return Exchange term, eV.
+ * @param basis BSE basis rows {v, c, k}.
+ * @param K Every entry (i, j) is decreased by X_ij.
  */
-std::complex<double> ExcitonTB::atomicScreenedExchangeTerm(const arma::cx_vec& coefsK,
-                                                           const arma::cx_vec& coefsK2,
-                                                           const arma::cx_vec& coefsKQ,
-                                                           const arma::cx_vec& coefsK2Q,
-                                                           const arma::rowvec& k,
-                                                           const arma::rowvec& k2,
-                                                           const arma::rowvec& kQ,
-                                                           const arma::rowvec& k2Q) const {
+void ExcitonTB::subtractAtomicScreenedExchange(const arma::imat& basis, arma::cx_mat& K) const {
     const arma::cx_mat& W = screeningCache_.atomicExchangeW;
     const arma::uword Nz = atomicChannelZ_.n_elem;
     if (W.n_rows != trunreciprocalLattice_.n_rows*Nz)
-        throw std::runtime_error("q2d_atomic crpa exchange: W^out was not prepared before the BSE loop.");
+        throw std::runtime_error("q2d_atomic crpa exchange: W^out was not prepared before the BSE.");
     // G = 0 is the first row of the truncated lattice.
     const arma::uword nGs = formFactor_ ? static_cast<arma::uword>(nReciprocalVectors) : 1;
 
-    arma::cx_vec rho_c(W.n_rows, arma::fill::zeros), rho_v(W.n_rows, arma::fill::zeros);
-    for (arma::uword ig = 0; ig < nGs; ++ig) {
-        const arma::rowvec G = trunreciprocalLattice_.row(ig);
-        rho_c.subvec(ig*Nz, ig*Nz + Nz - 1) = blochAtomicDensityFactor(coefsK2Q, k2Q, coefsKQ, kQ, kQ, k2Q, G, false);
-        rho_v.subvec(ig*Nz, ig*Nz + Nz - 1) = blochAtomicDensityFactor(coefsK2, k2, coefsK, k, k, k2, G, false);
+    arma::cx_mat R(W.n_rows, basis.n_rows, arma::fill::zeros);
+    #pragma omp parallel for
+    for (arma::uword i = 0; i < basis.n_rows; ++i) {
+        const arma::uword kIndex = basis(i, 2);
+        const arma::rowvec k = system->kpoints.row(kIndex), kQ = k + Q;
+        const arma::cx_vec coefsV = bseCoefficients(eigvecKStack, kIndex, bandToIndex.at(basis(i, 0)));
+        const arma::cx_vec coefsC = bseCoefficients(eigvecKQStack, kIndex, bandToIndex.at(basis(i, 1)));
+        for (arma::uword ig = 0; ig < nGs; ++ig)
+            R.col(i).subvec(ig*Nz, ig*Nz + Nz - 1) =
+                blochAtomicDensityFactor(coefsV, k, coefsC, kQ, kQ, k, trunreciprocalLattice_.row(ig), false);
     }
-
-    return arma::cdot(rho_c, W*rho_v)/static_cast<double>(totalCells);
+    const arma::cx_mat WR = W*R/static_cast<double>(totalCells);
+    // In column blocks, so that no second basis-sized matrix is held.
+    const arma::uword block = 1024;
+    for (arma::uword j0 = 0; j0 < K.n_cols; j0 += block) {
+        const arma::uword j1 = std::min(K.n_cols, j0 + block) - 1;
+        K.cols(j0, j1) -= R.t()*WR.cols(j0, j1);
+    }
 }
 
 /**

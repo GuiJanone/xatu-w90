@@ -365,7 +365,9 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::complex<double> atomicRPAInteractionTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, int, arma::cx_mat* siteResolved = nullptr, arma::cx_mat* bareResolved = nullptr, std::complex<double>* bareTerm = nullptr);
         // Exchange term of the q2d_atomic BSE with the bare interaction between atomic planes.
         std::complex<double> atomicExchangeTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&) const;
-        std::complex<double> atomicScreenedExchangeTerm(const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::cx_vec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&, const arma::rowvec&) const;
+        arma::cx_vec bseCoefficients(const arma::cx_cube&, arma::uword kIndex, int column) const;
+        void atomicDirectKernel(const arma::imat& basis, arma::cx_mat& K);
+        void subtractAtomicScreenedExchange(const arma::imat& basis, arma::cx_mat& K) const;
         arma::mat atomicExchangeHead() const;
         void buildAuxiliaryMesh();
         void ensureAuxiliaryKStates();
