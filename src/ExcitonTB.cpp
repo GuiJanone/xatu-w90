@@ -136,6 +136,7 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     this->exchangePotential_ = cfg.excitonInfo.exchangePotential;
     this->epsPar_  = cfg.excitonInfo.epsPar;
     this->epsPerp_ = cfg.excitonInfo.epsPerp;
+    this->g_s_ = cfg.excitonInfo.spin ? 1 : 2;  // the screening file, when given, sets it again
 
     this->percentage_ = percentage;
     this->layerSplits_ = cfg.excitonInfo.layerZcuts.is_empty()
@@ -216,8 +217,8 @@ void ExcitonTB::printLayers() const {
 */
 void ExcitonTB::verifypotential(){
     if (system->ndim == 3 && this->mode == "reciprocalspace" &&
-        (this->potential_ != "coulomb" || (this->exchange && this->exchangePotential_ != "coulomb"))) {
-        std::cout << "3D crystals in reciprocal space support only the coulomb potential, direct and exchange." << std::endl;
+        (this->potential_ != "coulomb" || (this->exchange && this->exchangePotential_ != "coulomb" && this->exchangePotential_ != "ccoulomb"))) {
+        std::cout << "3D crystals in reciprocal space support only the coulomb potential, and the coulomb or ccoulomb exchange." << std::endl;
         exit(1);
     }
     if (this->potential_ == "rpa" && this->isscreeningset == false) {
@@ -858,8 +859,8 @@ void ExcitonTB::setPotential(std::string potential){
  * @return void 
  */
 void ExcitonTB::setExchangePotential(std::string potential){
-    if(potential != "keldysh" && potential != "coulomb" && potential != "rpa"){
-        throw std::invalid_argument("setExchangePotential(): potential must be either keldysh, coulomb or rpa");
+    if(potential != "keldysh" && potential != "coulomb" && potential != "ccoulomb" && potential != "rpa"){
+        throw std::invalid_argument("setExchangePotential(): potential must be either keldysh, coulomb, ccoulomb or rpa");
     }
 
     this->exchangePotential_ = potential;
@@ -1042,6 +1043,8 @@ double ExcitonTB::coulomb_2D_FT(const arma::rowvec& k) const {
  * @details 3D: e^2/(eps0 Omega q.eps.q) with eps = diag(eps_par, eps_par, eps_perp); 2D: coulomb_2D_FT
  * divided by sqrt(eps_par eps_perp), the in-plane transform of the screened 3D potential.
  * At q = 0 it is 0, except the screened 3D head, W00_at_0_.
+ * With ewaldSigma_ > 0 it is the long-range part of the Ewald split, erf(r/2 sigma)/r: the 3D kernel times
+ * exp(-sigma^2 q.eps.q), the 2D one times erfc(q sigma). ewaldShortRange holds the rest.
  * @param q Momentum transfer.
  * @param screened True for the direct term (coulomb.epsilon), false for the bare exchange.
  * @return FT[V](q).
@@ -1049,13 +1052,172 @@ double ExcitonTB::coulomb_2D_FT(const arma::rowvec& k) const {
 double ExcitonTB::coulombFT(const arma::rowvec& q, bool screened) const {
     const double par = screened ? epsPar_ : 1, perp = screened ? epsPerp_ : 1;
     if (system->ndim != 3){
-        return coulomb_2D_FT(q)/std::sqrt(par*perp);
+        return coulomb_2D_FT(q)/std::sqrt(par*perp)*std::erfc(arma::norm(q)*ewaldSigma_);
     }
     if (arma::norm(q) < 1E-12){
         return screened ? this->W00_at_0_ : 0.0;
     }
     const double qeq = par*(q(0)*q(0) + q(1)*q(1)) + perp*q(2)*q(2);
-    return ec*1E10/(eps0*std::abs(system->unitCellArea)*qeq);
+    return ec*1E10/(eps0*std::abs(system->unitCellArea)*qeq)*std::exp(-ewaldSigma_*ewaldSigma_*qeq);
+}
+
+/**
+ * Short-range part of the Ewald split of the Coulomb potential between point orbitals, eV.
+ * @details 3D: erfc(rho/2 sigma)/(sqrt(det eps) rho), rho = |eps^(-1/2) d|; 2D: erfc(d/2 sigma)/(eps d) with
+ * the in-plane d and eps = sqrt(eps_par eps_perp), as the strict 2D kernel ignores z. At d = 0 it is the
+ * regularized on-site value of the real-space potential minus the long-range part at 0, so that the sum of
+ * both parts is the real-space point-orbital model at every distance.
+ * @param d Separation between the orbitals, Angstrom.
+ * @param screened True for the direct term (coulomb.epsilon), false for the bare exchange.
+ */
+double ExcitonTB::ewaldShortPotential(const arma::rowvec& d, bool screened) const {
+    const double K = ec*1E10/(4*PI*eps0);  // e^2/(4 pi eps0), eV Angstrom
+    const double par = screened ? epsPar_ : 1, perp = screened ? epsPerp_ : 1;
+    const double s = ewaldSigma_;
+    if (system->ndim == 3){
+        const double rho = std::sqrt((d(0)*d(0) + d(1)*d(1))/par + d(2)*d(2)/perp);
+        const double det = std::sqrt(par*par*perp);
+        if (rho < 1E-10) return K*(1/(std::sqrt(par*perp)*regularization) - 1/(det*s*std::sqrt(PI)));
+        return K*std::erfc(rho/(2*s))/(det*rho);
+    }
+    const double eps = std::sqrt(par*perp), r = std::sqrt(d(0)*d(0) + d(1)*d(1));
+    if (r < 1E-10) return K*(1/regularization - 1/(s*std::sqrt(PI)))/eps;
+    return K*std::erfc(r/(2*s))/(eps*r);
+}
+
+/**
+ * Short-range Ewald matrices S_ab(q) = sum_R V_S(tau_a - tau_b + R) exp(-i q.R) between atoms a, b.
+ * @details Periodic in q, so the direct term reads them on the BZ mesh. V_S has decayed to 1E-8 of the
+ * bare potential at 8 sigma (times the largest eps in 3D), where the lattice sum stops.
+ * @param qs Momenta, one per row.
+ * @param screened True for the direct term (coulomb.epsilon), false for the bare exchange.
+ * @return Cube (natoms, natoms, nq).
+ */
+arma::cx_cube ExcitonTB::ewaldShortRange(const arma::mat& qs, bool screened) const {
+    const int natoms = system->natoms;
+    const double stretch = system->ndim == 3 && screened ? std::sqrt(std::max(epsPar_, epsPerp_)) : 1;
+    const arma::mat cells = bondCells(8*ewaldSigma_*stretch);
+
+    arma::mat V(cells.n_rows, natoms*natoms);
+    for (arma::uword iR = 0; iR < cells.n_rows; iR++){
+        for (int a = 0; a < natoms; a++){
+            for (int b = 0; b < natoms; b++){
+                const arma::rowvec d = system->motif.row(a).subvec(0, 2) - system->motif.row(b).subvec(0, 2) + cells.row(iR);
+                V(iR, a + natoms*b) = ewaldShortPotential(d, screened);
+            }
+        }
+    }
+    const arma::cx_mat phases = arma::exp(std::complex<double>(0, -1)*(qs*cells.t()));
+    const arma::cx_mat S = (phases*V).st();
+    return arma::cx_cube(S.memptr(), natoms, natoms, qs.n_rows);
+}
+
+/**
+ * Ewald split of the k-space Coulomb kernel, set up for the direct term (potential coulomb) and the
+ * Coulomb exchange (coulomb, ccoulomb).
+ * @details The images k - k' + G outside the exciton cutoff are dropped, so sigma is chosen for the
+ * long-range part to be 1E-7 of the bare kernel there; with gcutoff 0 at half the shortest G. The sum of
+ * both parts then converges in gcutoff to the real-space point-orbital model, on-site value e^2/(4 pi eps0 a)
+ * with a the regularization, without the real-space interaction cutoff.
+ */
+void ExcitonTB::initializeEwald(){
+    double Gmin = arma::norm(system->reciprocalLattice.row(0));
+    for (int j = 1; j < system->ndim; j++) Gmin = std::min(Gmin, arma::norm(system->reciprocalLattice.row(j)));
+    this->ewaldSigma_ = 4/(this->Gc_exciton_ > 1E-6 ? this->Gc_exciton_ : Gmin/2);
+
+    this->orbitalAtom_.set_size(system->basisdim);
+    for (int a = 0, it = 0; a < system->natoms; a++){
+        for (arma::uword o = 0; o < system->orbitals(system->motif.row(a)(3)); o++) orbitalAtom_(it++) = a;
+    }
+    if (this->potential_ == "coulomb") this->ewaldShortDirect_ = ewaldShortRange(system->meshBZ, true);
+    if (this->exchange && (this->exchangePotential_ == "coulomb" || this->exchangePotential_ == "ccoulomb"))
+        this->ewaldShortExchange_ = ewaldShortRange(this->Q, false).slice(0);
+    std::cout << "Ewald split of the Coulomb kernel: sigma = " << ewaldSigma_ << " Angstrom" << std::endl;
+}
+
+/**
+ * Remote-band screening of the ccoulomb exchange: the q -> 0 head of the polarizability of every band pair
+ * except the BSE pairs (v and c both in the window), from the same point-orbital densities as the exchange.
+ * @details 3D: eps_ii = 1 - v(q) P(q) along x, y, z, giving eps_par = (eps_xx + eps_yy)/2 and eps_perp = eps_zz.
+ * 2D: eps(q) = 1 + r0 q, r0 averaged over x and y. lambda is the nearest-neighbour distance.
+ */
+void ExcitonTB::computeRemoteScreening(){
+    const double dq = 1E-4;
+    const int ndir = system->ndim == 3 ? 3 : 2, nbands = system->basisdim, fermi = system->fermiLevel;
+    const arma::uword nk = system->meshBZ.n_rows;
+    const arma::mat tau = arma::conv_to<arma::mat>::from(system->motif.cols(0, 2)).rows(orbitalAtom_);
+    std::vector<bool> inWindowV(nbands, false), inWindowC(nbands, false);
+    for (arma::sword v : valenceBands) inWindowV[v] = true;
+    for (arma::sword c : conductionBands) inWindowC[c] = true;
+
+    arma::vec P(ndir, arma::fill::zeros);
+    for (arma::uword ik = 0; ik < nk; ik++){
+        arma::rowvec k = system->meshBZ.row(ik);
+        arma::vec Ek; arma::cx_mat Uk;
+        system_->solveBands(k, Ek, Uk);
+        applyScissor(Ek);
+        for (int dir = 0; dir < ndir; dir++){
+            arma::rowvec q(3, arma::fill::zeros); q(dir) = dq;
+            arma::rowvec kq = k + q;
+            arma::vec Ekq; arma::cx_mat Ukq;
+            system_->solveBands(kq, Ekq, Ukq);
+            applyScissor(Ekq);
+            // rho(n at k+q, m at k) = sum_alpha conj(U_k+q) U_k exp(i q.tau), lattice gauge
+            const arma::cx_mat rho = Ukq.t()*(Uk.each_col() % arma::exp(std::complex<double>(0, 1)*(tau*q.t())));
+            for (int v = 0; v <= fermi; v++){
+                for (int c = fermi + 1; c < nbands; c++){
+                    if (inWindowV[v] && inWindowC[c]) continue;
+                    P(dir) += std::norm(rho(c, v))/(Ek(v) - Ekq(c)) + std::norm(rho(v, c))/(Ekq(v) - Ek(c));
+                }
+            }
+        }
+    }
+    P *= static_cast<double>(this->g_s)/nk;
+
+    if (system->ndim == 3){
+        const arma::vec eps = 1 - ec*1E10/(eps0*std::abs(system->unitCellArea)*dq*dq)*P;
+        this->epsOutPar_ = (eps(0) + eps(1))/2;
+        this->epsOutPerp_ = eps(2);
+    } else {
+        this->r0Out_ = -arma::mean(P)*coulomb_2D_FT(arma::rowvec{dq, 0, 0})/dq;
+    }
+
+    const arma::mat cells = bondCells(4*arma::norm(system->bravaisLattice.row(0)));
+    double nearest = 1E10;
+    for (arma::uword iR = 0; iR < cells.n_rows; iR++){
+        for (int a = 0; a < system->natoms; a++){
+            for (int b = 0; b < system->natoms; b++){
+                const double d = arma::norm(system->motif.row(a).subvec(0, 2) - system->motif.row(b).subvec(0, 2) + cells.row(iR));
+                if (d > 1E-8) nearest = std::min(nearest, d);
+            }
+        }
+    }
+    this->lambdaOut_ = nearest;
+    std::cout << "ccoulomb remote-band screening: ";
+    if (system->ndim == 3) std::cout << "eps_par = " << epsOutPar_ << ", eps_perp = " << epsOutPerp_;
+    else std::cout << "r0 = " << r0Out_ << " Angstrom";
+    std::cout << ", lambda = " << lambdaOut_ << " Angstrom (g_s = " << this->g_s << ")" << std::endl;
+}
+
+/**
+ * Remote-band screening subtracted from the bare exchange: W_out(q) = v(q) - [v(q) - v_out(q)]/(1 + q^2 lambda^2),
+ * with v_out = e^2/(eps0 Omega q.eps_out.q) in 3D and v_2D/(1 + r0 q) in 2D. Screened at long range, bare
+ * below lambda; the subtracted part decays as 1/q^3 or faster and is finite at r = 0, so it needs no Ewald split.
+ * @param q Momentum transfer.
+ * @return v(q) - W_out(q), eV; 0 at q = 0, which the exchange drops.
+ */
+double ExcitonTB::constrainedCoulombCorrection(const arma::rowvec& q) const {
+    const double qn = arma::norm(q);
+    if (qn < 1E-12) return 0.0;
+    double removed;
+    if (system->ndim == 3){
+        const double C = ec*1E10/(eps0*std::abs(system->unitCellArea));
+        const double qeq = epsOutPar_*(q(0)*q(0) + q(1)*q(1)) + epsOutPerp_*q(2)*q(2);
+        removed = C/(qn*qn) - C/qeq;
+    } else {
+        removed = coulomb_2D_FT(q)*r0Out_*qn/(1 + r0Out_*qn);
+    }
+    return removed/(1 + qn*qn*lambdaOut_*lambdaOut_);
 }
 
 /**
@@ -1322,7 +1484,15 @@ arma::mat ExcitonTB::interactionCells() const {
             std::to_string(nsupercell*shortest) + " Angstrom, or a bond is counted twice. Lower cutoff below " +
             std::to_string(nsupercell*shortest/(2*arma::norm(system->bravaisLattice.row(0)))) + ".");
     }
+    return bondCells(rc);
+}
 
+/**
+ * Lattice vectors R with |R + tau_b - tau_a| < rc for some pair of atoms (in-plane part for 2D).
+ * @param rc Bond length cutoff, Angstrom.
+ * @return Cartesian lattice vectors, one per row.
+ */
+arma::mat ExcitonTB::bondCells(double rc) const {
     // A 2D lattice spans the xy plane, so only the in-plane part of tau_b - tau_a can bring a
     // bond R + tau_b - tau_a inside the cutoff
     const arma::uword components = system->ndim == 2 ? 1 : 2;
@@ -1461,7 +1631,7 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
         g = null_vector;
     }
 
-    if (potential == "coulomb" || potential == "keldysh"){
+    if (potential == "coulomb" || potential == "ccoulomb" || potential == "keldysh"){
         double weight;
         for (arma::uword ig : transferImages(k_dif, weight)){
             arma::rowvec G = imageGVectors_.row(ig);
@@ -1469,8 +1639,25 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
             Ic = blochCoherenceFactor(coefsK2Q, coefsKQ, kQ, k2Q, G);
             Iv = blochCoherenceFactor(coefsK2, coefsK, k, k2, G);
 
-            double V = potential == "coulomb" ? this->coulombFT(k - k2 + G, screened) : this->keldyshFT(k - k2 + G);
+            double V = potential == "keldysh" ? this->keldyshFT(k - k2 + G) : this->coulombFT(k - k2 + G, screened);
+            if (potential == "ccoulomb") V -= this->constrainedCoulombCorrection(k - k2 + G);
             term += weight*conj(Ic)*V*Iv;
+        }
+        if (potential != "keldysh"){
+            // Short-range Ewald part: conj(A_a) S_ab B_b, with the coherence factors summed per atom without phases
+            arma::cx_vec A(system->natoms, arma::fill::zeros), B(system->natoms, arma::fill::zeros);
+            for (arma::uword i = 0; i < orbitalAtom_.n_elem; i++){
+                A(orbitalAtom_(i)) += std::conj(coefsK2Q(i))*coefsKQ(i);  // as blochCoherenceFactor, conj(c1) c2
+                B(orbitalAtom_(i)) += std::conj(coefsK2(i))*coefsK(i);
+            }
+            const arma::cx_mat& S = screened ? ewaldShortDirect_.slice(k_eff_index) : ewaldShortExchange_;
+            term += arma::cdot(A, S*B);
+            // The 2D direct term drops the q = 0 Fourier component (coulomb_2D_FT(0) = 0): drop its short-range
+            // share, 4 sqrt(pi) sigma e^2/(4 pi eps0 eps A), too. In the exchange sum(A) = sum(B) = 0 at Q = 0.
+            if (screened && system->ndim != 3 && arma::norm(k_eff) < 1E-10){
+                term -= ec*1E10/(4*PI*eps0)*4*std::sqrt(PI)*ewaldSigma_/(std::sqrt(epsPar_*epsPerp_)*system->unitCellArea)
+                        *std::conj(arma::sum(A))*arma::sum(B);
+            }
         }
     } else if (potential == "rpa"){
         // rpaFT() takes G,G'-only interactions. q2d_atomic stores W with composite
@@ -3174,14 +3361,17 @@ std::complex<double> ExcitonTB::computesingleDielectricFunctionMatrixElement() {
 void ExcitonTB::compute_ScreenedPotential_regularization(bool is_system_isotropic)
 {
     if (system->ndim == 3){
-        // Average of the screened 1/(q.eps.q) over the sphere with the volume of one mesh cell, (2 pi)^3/(N Omega)
+        // Average of the screened kernel 1/(q.eps.q) over the sphere with the volume of one mesh cell, (2 pi)^3/(N Omega),
+        // minus the q = 0 component of the Ewald short-range part, C sigma^2, which the short-range sum already holds
         const double volume = std::abs(system->unitCellArea);
-        const double q0 = std::cbrt(6*PI*PI/(totalCells*volume));
-        const double d = epsPerp_ - epsPar_;
-        const double angular = std::abs(d) < 1E-12*epsPar_ ? 1/epsPar_
-                             : d > 0 ? std::atan(std::sqrt(d/epsPar_))/std::sqrt(epsPar_*d)
-                                     : std::atanh(std::sqrt(-d/epsPar_))/std::sqrt(-epsPar_*d);
-        this->W00_at_0_ = 3*ec*1E10/(eps0*volume*q0*q0)*angular;
+        const double q0 = std::cbrt(6*PI*PI/(totalCells*volume)), C = ec*1E10/(eps0*volume);
+        const int nu = 2000;
+        double angular = 0;
+        for (int i = 0; i < nu; i++){
+            const double u = (i + 0.5)/nu;
+            angular += 1/(epsPar_ + (epsPerp_ - epsPar_)*u*u)/nu;
+        }
+        this->W00_at_0_ = 3*C/(q0*q0)*angular - C*ewaldSigma_*ewaldSigma_;
         std::cout << "\nW00(q = 0) = " << this->W00_at_0_ << " eV (3D sphere average, q0 = " << q0 << " 1/Angstrom)" << std::endl;
         return;
     }
@@ -3377,6 +3567,13 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
     std::cout << "BSE dimension: " << basisDimBSE << std::endl;
 
     if (this->mode == "reciprocalspace"){
+
+        if (this->potential_ == "coulomb" || (this->exchange && (this->exchangePotential_ == "coulomb" || this->exchangePotential_ == "ccoulomb"))){
+            this->initializeEwald();
+        }
+        if (this->exchange && this->exchangePotential_ == "ccoulomb"){
+            this->computeRemoteScreening();
+        }
 
         uint nGs = system->truncateReciprocalSupercell(this->Gc_exciton_).n_rows;
         

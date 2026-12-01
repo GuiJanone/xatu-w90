@@ -35,6 +35,8 @@ class ExcitonConfiguration : public ConfigurationBase{
         arma::vec eps = {};
         // Constant dielectric tensor diag(eps_par, eps_par, eps_perp) of the direct-term Coulomb potential
         double epsPar = 1, epsPerp = 1;
+        // Spinful model; sets the spin degeneracy of the ccoulomb screening when there is no screening file
+        bool spin = true;
         // Screening length
         double r0;
         // Screening length

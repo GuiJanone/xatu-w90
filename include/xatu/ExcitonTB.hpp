@@ -96,6 +96,13 @@ class ExcitonTB : public Exciton<SystemTB> {
         double eps_m_, eps_s_, r0_, ry_, rz_;
         // Constant dielectric tensor of the direct-term Coulomb potential (coulomb.epsilon)
         double epsPar_ = 1, epsPerp_ = 1;
+        // Ewald split of the k-space Coulomb kernel: width, atom of each orbital, short-range matrices
+        double ewaldSigma_ = 0;
+        arma::uvec orbitalAtom_;
+        arma::cx_cube ewaldShortDirect_;
+        arma::cx_mat ewaldShortExchange_;
+        // ccoulomb exchange: remote-band screening (3D eps_par, eps_perp; 2D r0) and its switch-off length
+        double epsOutPar_ = 1, epsOutPerp_ = 1, r0Out_ = 0, lambdaOut_ = 0;
         double regularization_;
 
         // Flags
@@ -295,12 +302,18 @@ class ExcitonTB : public Exciton<SystemTB> {
         // Fourier transforms
         double coulomb_2D_FT(const arma::rowvec&) const;
         double coulombFT(const arma::rowvec&, bool screened) const;
+        double ewaldShortPotential(const arma::rowvec&, bool screened) const;
+        arma::cx_cube ewaldShortRange(const arma::mat&, bool screened) const;
+        void initializeEwald();
+        void computeRemoteScreening();
+        double constrainedCoulombCorrection(const arma::rowvec&) const;
         double keldyshFT(arma::rowvec) const;
         std::complex<double> rpaFT(int g, int g2, arma::rowvec) const;
         std::complex<double> motifFourierTransform(int, int, const arma::rowvec&, const arma::mat&, potptr);
         arma::cx_mat motifFTMatrix(const arma::rowvec&, const arma::mat&, potptr);
         // Lattice vectors for the real-space lattice sums of the interaction; see the definition.
         arma::mat interactionCells() const;
+        arma::mat bondCells(double) const;
         arma::cx_mat extendMotifFT(const arma::cx_mat&);
 
         // Interaction matrix elements

@@ -88,6 +88,13 @@ void ExcitonConfiguration::parseContent(){
             excitonInfo.epsPar  = eps[0];
             excitonInfo.epsPerp = eps[1];
         }
+        else if(arg == "spin"){
+            std::string str = parseWord(content[0]);
+            if ((str != "true") && (str != "false")){
+                throw std::invalid_argument("'spin' must be set to 'true' (spinful model) or 'false'.");
+            }
+            excitonInfo.spin = str == "true";
+        }
         else if(arg == "gcutoff"){
             excitonInfo.mode = "reciprocalspace";
             excitonInfo.Gc_ReciprocalVectors = parseScalar<double>(content[0]);
@@ -208,9 +215,13 @@ void ExcitonConfiguration::checkContentCoherence(){
     // The RPA W would include the BSE transitions themselves, so there is no 'rpa' exchange; 'crpa'
     // screens the bare interaction only with the transitions outside the BSE window (q2d_atomic).
     if (excitonInfo.exchange && excitonInfo.exchangePotential != "keldysh" && excitonInfo.exchangePotential != "coulomb"
-        && excitonInfo.exchangePotential != "crpa"){
-        throw std::invalid_argument("Specified 'exchange.potential' not supported. Use 'keldysh', 'coulomb' (bare) "
-                                    "or 'crpa' (q2d_atomic, screened by the bands outside the BSE window).");
+        && excitonInfo.exchangePotential != "ccoulomb" && excitonInfo.exchangePotential != "crpa"){
+        throw std::invalid_argument("Specified 'exchange.potential' not supported. Use 'keldysh', 'coulomb' (bare), "
+                                    "'ccoulomb' (Coulomb screened by the bands outside the BSE window) "
+                                    "or 'crpa' (q2d_atomic, RPA screening by the bands outside the BSE window).");
+    }
+    if (excitonInfo.exchange && excitonInfo.exchangePotential == "ccoulomb" && excitonInfo.mode != "reciprocalspace"){
+        throw std::invalid_argument("'exchange.potential ccoulomb' is computed in reciprocal space: set 'gcutoff'.");
     }
     if (excitonInfo.mode != "realspace" && excitonInfo.mode != "reciprocalspace"){
         throw std::invalid_argument("Invalid mode. Use 'realspace' or 'reciprocalspace'");
