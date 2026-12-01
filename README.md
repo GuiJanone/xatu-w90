@@ -80,6 +80,11 @@ INCLUDE = -I/dir/armadillo/include -I/another_dir/OpenBLAS/include/
 LIBS = -L/another_dir/OpenBLAS/lib
 ```
 
+## Coulomb potential and point orbitals
+With `potential coulomb` the direct term can be screened by a constant dielectric tensor given in the exciton file as `coulomb.epsilon eps_par eps_perp` (in-plane and along z, default `1 1`); the exchange always uses the bare interaction. In three-dimensional crystals this is the intended way to screen excitons, since the reciprocal-space mode accepts only the Coulomb potential there.
+
+Tight-binding orbitals are treated as point charges, so the interaction between an electron and a hole on the same atom is the Coulomb potential at r = 0. In real space it is replaced by its value at the `regularization` length a (default: the lattice parameter), and the lattice sum is truncated beyond `cutoff`; in reciprocal space the same on-site term grows with `gcutoff` instead of converging. Results therefore depend on a, or on `gcutoff`, whenever the exciton is localized enough for the on-site term to matter, and in 3D also on `cutoff` for weakly bound excitons. Check convergence in these parameters. A physical choice is a = sqrt(pi) sigma, which reproduces the on-site interaction of Gaussian orbitals of spread sigma. When orbital spreads are available (`formfactor.file`, currently in the q2d screening modes), they are preferable to the regularization.
+
 ## Documentation
 The documentation for the library is generated using Doxygen. To build it, we have to install Doxygen and then run from the ```/docs```folder:
 ```

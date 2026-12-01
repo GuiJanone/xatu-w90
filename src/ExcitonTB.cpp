@@ -134,6 +134,8 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     }
     this->potential_ = cfg.excitonInfo.potential;
     this->exchangePotential_ = cfg.excitonInfo.exchangePotential;
+    this->epsPar_  = cfg.excitonInfo.epsPar;
+    this->epsPerp_ = cfg.excitonInfo.epsPerp;
 
     this->percentage_ = percentage;
     this->layerSplits_ = cfg.excitonInfo.layerZcuts.is_empty()
@@ -213,6 +215,11 @@ void ExcitonTB::printLayers() const {
  * @return void
 */
 void ExcitonTB::verifypotential(){
+    if (system->ndim == 3 && this->mode == "reciprocalspace" &&
+        (this->potential_ != "coulomb" || (this->exchange && this->exchangePotential_ != "coulomb"))) {
+        std::cout << "3D crystals in reciprocal space support only the coulomb potential, direct and exchange." << std::endl;
+        exit(1);
+    }
     if (this->potential_ == "rpa" && this->isscreeningset == false) {
         std::cout << "To use the rpa potential, a screening configuration file must be provided." << std::endl;
         exit(1);
@@ -971,6 +978,24 @@ double ExcitonTB::coulomb(arma::rowvec r){
 }
 
 /**
+ * Coulomb potential screened by the constant dielectric tensor diag(eps_par, eps_par, eps_perp),
+ * e^2/(4 pi eps0 sqrt(eps_par) sqrt(eps_perp rho^2 + eps_par z^2)), in eV. With eps = 1 it is coulomb().
+ * @details At r = 0 the regularization distance is taken in-plane, giving e^2/(4 pi eps0 sqrt(eps_par eps_perp) a).
+ * @param r Distance at which we evaluate the potential.
+ * @return Value of the screened Coulomb potential, V(r).
+ */
+double ExcitonTB::screenedCoulomb(arma::rowvec r){
+    double cutoff = arma::norm(system->bravaisLattice.row(0)) * cutoff_ + 1E-5;
+    double R = arma::norm(r);
+    if (R > cutoff){
+        return 0.0;
+    }
+    double rho2 = (R != 0) ? r(0)*r(0) + r(1)*r(1) : regularization*regularization;
+    double distance = std::sqrt(epsPar_)*std::sqrt(epsPerp_*rho2 + epsPar_*r(2)*r(2));
+    return ec/(4E-10*PI*eps0*distance);
+}
+
+/**
  * Method to select the potential to be used in the of the exciton calculation.
  * @param potential Potential to be used in the direct term.
  * @return Pointer to function representing the potential.
@@ -1011,6 +1036,27 @@ double ExcitonTB::coulomb_2D_FT(const arma::rowvec& k) const {
     
     return potential;
 }  
+
+/**
+ * Fourier transform of the Coulomb potential for the dimension of the system, in eV.
+ * @details 3D: e^2/(eps0 Omega q.eps.q) with eps = diag(eps_par, eps_par, eps_perp); 2D: coulomb_2D_FT
+ * divided by sqrt(eps_par eps_perp), the in-plane transform of the screened 3D potential.
+ * At q = 0 it is 0, except the screened 3D head, W00_at_0_.
+ * @param q Momentum transfer.
+ * @param screened True for the direct term (coulomb.epsilon), false for the bare exchange.
+ * @return FT[V](q).
+ */
+double ExcitonTB::coulombFT(const arma::rowvec& q, bool screened) const {
+    const double par = screened ? epsPar_ : 1, perp = screened ? epsPerp_ : 1;
+    if (system->ndim != 3){
+        return coulomb_2D_FT(q)/std::sqrt(par*perp);
+    }
+    if (arma::norm(q) < 1E-12){
+        return screened ? this->W00_at_0_ : 0.0;
+    }
+    const double qeq = par*(q(0)*q(0) + q(1)*q(1)) + perp*q(2)*q(2);
+    return ec*1E10/(eps0*std::abs(system->unitCellArea)*qeq);
+}
 
 /**
  * Evaluates the Fourier transform of the Keldysh potential, which is an analytical expression.
@@ -1392,7 +1438,8 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
                                      const arma::rowvec& kQ, 
                                      const arma::rowvec& k2Q,
                                      std::string potential,
-                                     int nGs) {
+                                     int nGs,
+                                     bool screened) {
     std::complex<double> Ic, Iv;
     std::complex<double> term = 0;
     arma::mat reciprocalVectors = this->trunreciprocalLattice_;
@@ -1422,7 +1469,7 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
             Ic = blochCoherenceFactor(coefsK2Q, coefsKQ, kQ, k2Q, G);
             Iv = blochCoherenceFactor(coefsK2, coefsK, k, k2, G);
 
-            double V = potential == "coulomb" ? this->coulomb_2D_FT(k - k2 + G) : this->keldyshFT(k - k2 + G);
+            double V = potential == "coulomb" ? this->coulombFT(k - k2 + G, screened) : this->keldyshFT(k - k2 + G);
             term += weight*conj(Ic)*V*Iv;
         }
     } else if (potential == "rpa"){
@@ -1683,7 +1730,7 @@ void ExcitonTB::initializeResultsH0(){
     if(this->mode == "realspace"){
         Progress transform("Computing the lattice Fourier transform at the " + std::to_string(system->meshBZ.n_rows) + " k points", system->meshBZ.n_rows);
 
-        potptr directPotential = selectPotential(this->potential_);
+        potptr directPotential = this->potential_ == "coulomb" ? &ExcitonTB::screenedCoulomb : selectPotential(this->potential_);
         #pragma omp parallel for
         for (unsigned int i = 0; i < system->meshBZ.n_rows; i++){
             // BIGGEST BOTTLENECK OF THE CODE
@@ -3126,6 +3173,19 @@ std::complex<double> ExcitonTB::computesingleDielectricFunctionMatrixElement() {
  */
 void ExcitonTB::compute_ScreenedPotential_regularization(bool is_system_isotropic)
 {
+    if (system->ndim == 3){
+        // Average of the screened 1/(q.eps.q) over the sphere with the volume of one mesh cell, (2 pi)^3/(N Omega)
+        const double volume = std::abs(system->unitCellArea);
+        const double q0 = std::cbrt(6*PI*PI/(totalCells*volume));
+        const double d = epsPerp_ - epsPar_;
+        const double angular = std::abs(d) < 1E-12*epsPar_ ? 1/epsPar_
+                             : d > 0 ? std::atan(std::sqrt(d/epsPar_))/std::sqrt(epsPar_*d)
+                                     : std::atanh(std::sqrt(-d/epsPar_))/std::sqrt(-epsPar_*d);
+        this->W00_at_0_ = 3*ec*1E10/(eps0*volume*q0*q0)*angular;
+        std::cout << "\nW00(q = 0) = " << this->W00_at_0_ << " eV (3D sphere average, q0 = " << q0 << " 1/Angstrom)" << std::endl;
+        return;
+    }
+
     std::cout << "\nComputing regularization for term W00(q = 0)... " << std::flush;
 
     // Takes the smallest nonzero q of the full mesh, whose spacing the submesh keeps
@@ -3425,7 +3485,7 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
         else if (mode == "reciprocalspace"){
             arma::rowvec k = system->kpoints.row(k_index);
             arma::rowvec k2 = system->kpoints.row(k2_index);
-            D = atomicKernel ? HBS_(i, j) : reciprocalInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q, k, k2, k + Q, k2 + Q, this->potential_, this->nReciprocalVectors);
+            D = atomicKernel ? HBS_(i, j) : reciprocalInteractionTerm(coefsK, coefsK2, coefsKQ, coefsK2Q, k, k2, k + Q, k2 + Q, this->potential_, this->nReciprocalVectors, true);
             if(this->exchange && !crpaExchange){
                 if (atomicKernel && this->exchangePotential_ == "coulomb")
                     X = atomicExchangeTerm(coefsK2Q, coefsK2, coefsKQ, coefsK, k2 + Q, k2, k + Q, k);
@@ -3850,7 +3910,7 @@ double ExcitonTB::edgeFermiGoldenRule(const ExcitonTB& targetExciton,
     
     // Now compute motif FT using k of edge pair
     const arma::mat cells = interactionCells();
-    potptr potential = selectPotential(this->potential_);
+    potptr potential = this->potential_ == "coulomb" ? &ExcitonTB::screenedCoulomb : selectPotential(this->potential_);
 
     int natoms = system->natoms;
     arma::cx_cube ftMotifStack = arma::cx_cube(natoms, natoms, system->kpoints.n_rows);

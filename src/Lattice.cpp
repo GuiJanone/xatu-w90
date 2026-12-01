@@ -340,35 +340,23 @@ arma::mat Lattice::generateCombinations(int nvalues, int ndim, bool centered){
  * @returns List of cell combinations.
 */
 arma::imat Lattice::generateCombinationsGcutoff(double Gc, int ndim){
-	
-	// Gcutoff is the norm of a certain G-vector, and include all G-vectors such that |G| <= Gcutoff
 
-	double normG1 = arma::norm(reciprocalLattice.row(0));
-	double normG2 = arma::norm(reciprocalLattice.row(1));
-	//double normG3 = arma::norm(reciprocalLattice.row(2));
-
-	//For now implements only 2D systems
-	int n_max = 4*std::ceil(Gc/normG1); // scaling factor to ensure that all the G-vectos with |G| <= Gc are included
-	int m_max = 4*std::ceil(Gc/normG2);
-
-	int ncombinations = (2*n_max + 1)*(2*m_max + 1);
+	// Every coefficient tuple with |n_j| <= 4 ceil(Gc/|b_j|), last index fastest; the caller keeps |G| <= Gc
+	arma::ivec nmax(ndim);
+	for (int j = 0; j < ndim; j++){
+		nmax(j) = 4*std::ceil(Gc/arma::norm(reciprocalLattice.row(j)));
+	}
+	const int ncombinations = arma::prod(2*nmax + 1);
 
 	arma::imat combinations(ncombinations, ndim);
-	
-	//This piece of code generates all the combinations of (n,m) pairs to generate any reciprocal lattice vector n*G1 + m*G2 with norm smaller than or equal to Gc
-	int i_row = 0;
-
-	for (int n = -n_max; n <= n_max; n++)
-	{
-		for (int m = -m_max; m <= m_max; m++)
-		{
-			combinations.row(i_row)(0) = n;
-			combinations.row(i_row)(1) = m;
-			i_row++;
+	for (int i = 0; i < ncombinations; i++){
+		int rest = i;
+		for (int j = ndim - 1; j >= 0; j--){
+			combinations(i, j) = rest % (2*nmax(j) + 1) - nmax(j);
+			rest /= 2*nmax(j) + 1;
 		}
 	}
 
-	
 	return combinations;
 }
 

@@ -80,6 +80,14 @@ void ExcitonConfiguration::parseContent(){
             std::vector<double> eps = parseLine<double>(content[0]);
             excitonInfo.eps = arma::vec(eps);
         }
+        else if(arg == "coulomb.epsilon"){
+            std::vector<double> eps = parseLine<double>(content[0]);
+            if (eps.size() != 2 || eps[0] <= 0 || eps[1] <= 0){
+                throw std::invalid_argument("'coulomb.epsilon' takes two positive values: eps_parallel eps_perpendicular.");
+            }
+            excitonInfo.epsPar  = eps[0];
+            excitonInfo.epsPerp = eps[1];
+        }
         else if(arg == "gcutoff"){
             excitonInfo.mode = "reciprocalspace";
             excitonInfo.Gc_ReciprocalVectors = parseScalar<double>(content[0]);
@@ -193,6 +201,9 @@ void ExcitonConfiguration::checkContentCoherence(){
     }
     if (!potentialFound){
         throw std::invalid_argument("Specified 'potential' not supported. Use 'keldysh', 'coulomb' or 'rpa'");
+    }
+    if ((excitonInfo.epsPar != 1 || excitonInfo.epsPerp != 1) && excitonInfo.potential != "coulomb"){
+        throw std::invalid_argument("'coulomb.epsilon' screens the direct term of 'potential coulomb' only.");
     }
     // The RPA W would include the BSE transitions themselves, so there is no 'rpa' exchange; 'crpa'
     // screens the bare interaction only with the transitions outside the BSE window (q2d_atomic).

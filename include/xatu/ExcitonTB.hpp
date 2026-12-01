@@ -94,6 +94,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         
         // Keldysh potential constants
         double eps_m_, eps_s_, r0_, ry_, rz_;
+        // Constant dielectric tensor of the direct-term Coulomb potential (coulomb.epsilon)
+        double epsPar_ = 1, epsPerp_ = 1;
         double regularization_;
 
         // Flags
@@ -287,10 +289,12 @@ class ExcitonTB : public Exciton<SystemTB> {
         double keldysh(arma::rowvec);
         void STVH0(double, double*);
         double coulomb(arma::rowvec);
+        double screenedCoulomb(arma::rowvec);
         potptr selectPotential(std::string);
 
         // Fourier transforms
         double coulomb_2D_FT(const arma::rowvec&) const;
+        double coulombFT(const arma::rowvec&, bool screened) const;
         double keldyshFT(arma::rowvec) const;
         std::complex<double> rpaFT(int g, int g2, arma::rowvec) const;
         std::complex<double> motifFourierTransform(int, int, const arma::rowvec&, const arma::mat&, potptr);
@@ -307,7 +311,7 @@ class ExcitonTB : public Exciton<SystemTB> {
                                                        const arma::cx_vec&, const arma::cx_vec&,
                                                        const arma::rowvec&, const arma::rowvec&,
                                                        const arma::rowvec&, const arma::rowvec&, 
-                                                       std::string, int nrcells = 15);
+                                                       std::string, int nrcells = 15, bool screened = false);
         arma::uvec transferImages(const arma::rowvec&, double&) const;
         std::complex<double> blochCoherenceFactor(const arma::cx_vec&, const arma::cx_vec&, 
                                                   const arma::rowvec&, const arma::rowvec&,

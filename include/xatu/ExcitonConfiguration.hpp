@@ -33,6 +33,8 @@ class ExcitonConfiguration : public ConfigurationBase{
         bool Gcutoff_found = false;
         // Dielectric constants
         arma::vec eps = {};
+        // Constant dielectric tensor diag(eps_par, eps_par, eps_perp) of the direct-term Coulomb potential
+        double epsPar = 1, epsPerp = 1;
         // Screening length
         double r0;
         // Screening length
