@@ -37,6 +37,8 @@ class ExcitonConfiguration : public ConfigurationBase{
         double epsPar = 1, epsPerp = 1;
         // Spinful model; sets the spin degeneracy of the ccoulomb screening when there is no screening file
         bool spin = true;
+        // crystal2wannier --spread sidecar: on-site Coulomb value from the orbital spreads (reciprocal space)
+        std::string spreadFile = "";
         // Screening length
         double r0;
         // Screening length

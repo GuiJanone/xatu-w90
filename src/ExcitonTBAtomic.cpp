@@ -40,9 +40,9 @@ void ExcitonTB::ensureAtomicPlanes() {
  * the 1-based orbital index of the Hamiltonian. Every line must match an orbital of the system,
  * in order and at the same centre to 1e-6 Angstrom. No line is skipped or guessed.
  */
-void ExcitonTB::readFormFactor(const std::string& filename) {
+arma::mat ExcitonTB::readOrbitalSpreads(const std::string& filename, const std::string& key) const {
     std::ifstream in(filename);
-    if (!in) throw std::invalid_argument("formfactor.file: cannot open " + filename);
+    if (!in) throw std::invalid_argument(key + ": cannot open " + filename);
     const arma::uword norb = system_->basisdim;
     std::string line;
     long declared = -1;
@@ -50,12 +50,12 @@ void ExcitonTB::readFormFactor(const std::string& filename) {
         const std::size_t first = line.find_first_not_of(" \t\r");
         if (first == std::string::npos || line[first] == '#') continue;
         std::istringstream header(line);
-        if (!(header >> declared)) throw std::invalid_argument("formfactor.file: expected the orbital count, got '" + line + "'.");
+        if (!(header >> declared)) throw std::invalid_argument(key + ": expected the orbital count, got '" + line + "'.");
         break;
     }
-    if (declared < 0) throw std::invalid_argument("formfactor.file: no orbital count in " + filename);
+    if (declared < 0) throw std::invalid_argument(key + ": no orbital count in " + filename);
     if (static_cast<arma::uword>(declared) != norb)
-        throw std::invalid_argument("formfactor.file: " + filename + " declares " + std::to_string(declared) +
+        throw std::invalid_argument(key + ": " + filename + " declares " + std::to_string(declared) +
             " orbitals, the Hamiltonian has " + std::to_string(norb) + ". (A spinor Hamiltonian counts both "
             "spin components; a sidecar declaring the spatial count only is not accepted.)");
 
@@ -65,25 +65,25 @@ void ExcitonTB::readFormFactor(const std::string& filename) {
         for (arma::uword o = 0; o < system_->orbitals(system_->motif(a, 3)); ++o, ++alpha)
             centre.row(alpha) = system_->motif.row(a).subvec(0, 2);
 
-    orbitalSpread_.set_size(norb, 3);
+    arma::mat spread(norb, 3);
     arma::uword read = 0, badCentres = 0, firstBad = 0;
     double worst = 0;
     while (std::getline(in, line)) {
         const std::size_t first = line.find_first_not_of(" \t\r");
         if (first == std::string::npos) continue;
-        if (read == norb) throw std::invalid_argument("formfactor.file: more than " + std::to_string(norb) + " orbital lines.");
+        if (read == norb) throw std::invalid_argument(key + ": more than " + std::to_string(norb) + " orbital lines.");
         std::istringstream row(line);
         long idx, atom, Z, l, m;
         double tau[3], s[3];
         if (!(row >> idx >> atom >> Z >> l >> m >> tau[0] >> tau[1] >> tau[2] >> s[0] >> s[1] >> s[2]))
-            throw std::invalid_argument("formfactor.file: malformed orbital line '" + line + "'.");
+            throw std::invalid_argument(key + ": malformed orbital line '" + line + "'.");
         if (idx != static_cast<long>(read + 1))
-            throw std::invalid_argument("formfactor.file: orbital line " + std::to_string(read + 1) +
+            throw std::invalid_argument(key + ": orbital line " + std::to_string(read + 1) +
                                         " has index " + std::to_string(idx) + "; indices must run 1.." + std::to_string(norb) + " in order.");
         for (int x = 0; x < 3; ++x) {
             if (!std::isfinite(s[x]) || s[x] < 0)
-                throw std::invalid_argument("formfactor.file: orbital " + std::to_string(idx) + " has a negative or non-finite variance.");
-            orbitalSpread_(read, x) = s[x];
+                throw std::invalid_argument(key + ": orbital " + std::to_string(idx) + " has a negative or non-finite variance.");
+            spread(read, x) = s[x];
         }
         const double distance = arma::norm(arma::rowvec{tau[0], tau[1], tau[2]} - centre.row(read));
         if (!(distance <= 1e-6)) {
@@ -93,11 +93,16 @@ void ExcitonTB::readFormFactor(const std::string& filename) {
         ++read;
     }
     if (read != norb)
-        throw std::invalid_argument("formfactor.file: " + std::to_string(read) + " orbital lines, expected " + std::to_string(norb) + ".");
+        throw std::invalid_argument(key + ": " + std::to_string(read) + " orbital lines, expected " + std::to_string(norb) + ".");
     if (badCentres > 0)
-        throw std::invalid_argument("formfactor.file: " + std::to_string(badCentres) + " orbital centre(s) differ from XATU's "
+        throw std::invalid_argument(key + ": " + std::to_string(badCentres) + " orbital centre(s) differ from XATU's "
             "orbital positions by more than 1e-6 Angstrom (first: orbital " + std::to_string(firstBad + 1) +
             ", largest difference " + std::to_string(worst) + " Angstrom).");
+    return spread;
+}
+
+void ExcitonTB::readFormFactor(const std::string& filename) {
+    orbitalSpread_ = readOrbitalSpreads(filename, "formfactor.file");
     orbitalSigmaPar2_ = 0.5*(orbitalSpread_.col(0) + orbitalSpread_.col(1));
 }
 

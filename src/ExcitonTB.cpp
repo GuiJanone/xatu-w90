@@ -137,6 +137,7 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     this->epsPar_  = cfg.excitonInfo.epsPar;
     this->epsPerp_ = cfg.excitonInfo.epsPerp;
     this->g_s_ = cfg.excitonInfo.spin ? 1 : 2;  // the screening file, when given, sets it again
+    this->spreadFile_ = cfg.excitonInfo.spreadFile;
 
     this->percentage_ = percentage;
     this->layerSplits_ = cfg.excitonInfo.layerZcuts.is_empty()
@@ -1129,6 +1130,47 @@ void ExcitonTB::initializeEwald(){
     for (int a = 0, it = 0; a < system->natoms; a++){
         for (arma::uword o = 0; o < system->orbitals(system->motif.row(a)(3)); o++) orbitalAtom_(it++) = a;
     }
+    // spread.file: same-centre orbital pairs (in-plane centre for the strict 2D kernel) interact as Gaussians of
+    // variance sigma^2 = tr(s)/3 (3D) or (s_xx + s_yy)/2 (2D) instead of through the regularization length
+    onsiteGroup_.reset(); onsiteClusters_.clear(); onsiteDelta_.clear();
+    if (!spreadFile_.empty()){
+        const arma::mat s = readOrbitalSpreads(spreadFile_, "spread.file");
+        const bool bulk = system->ndim == 3;
+        const arma::vec sigma2 = bulk ? arma::vec(arma::mean(s, 1)) : arma::vec(0.5*(s.col(0) + s.col(1)));
+        const double K = ec*1E10/(4*PI*eps0), shape = bulk ? std::sqrt(2/PI) : std::sqrt(PI/2);
+        const arma::uword norb = system->basisdim;
+        arma::mat centre(norb, 3);
+        for (arma::uword i = 0; i < norb; i++){
+            centre.row(i) = system->motif.row(orbitalAtom_(i)).subvec(0, 2);
+            if (!bulk) centre(i, 2) = 0;
+        }
+        std::vector<arma::rowvec> centres; std::vector<double> groupSigma2; std::vector<arma::uword> groupCentre;
+        onsiteGroup_.set_size(norb);
+        for (arma::uword i = 0; i < norb; i++){
+            arma::uword c = 0;
+            while (c < centres.size() && arma::norm(centres[c] - centre.row(i)) > 1E-6) c++;
+            if (c == centres.size()) centres.push_back(centre.row(i));
+            arma::uword g = 0;
+            while (g < groupSigma2.size() && !(groupCentre[g] == c && std::abs(groupSigma2[g] - sigma2(i)) <= 1E-10*sigma2(i))) g++;
+            if (g == groupSigma2.size()){ groupSigma2.push_back(sigma2(i)); groupCentre.push_back(c); }
+            onsiteGroup_(i) = g;
+        }
+        for (arma::uword c = 0; c < centres.size(); c++){
+            const arma::uvec groups = arma::find(arma::uvec(groupCentre) == c);
+            arma::mat delta(groups.n_elem, groups.n_elem);
+            for (arma::uword x = 0; x < groups.n_elem; x++){
+                for (arma::uword y = 0; y < groups.n_elem; y++){
+                    const double variance = groupSigma2[groups(x)] + groupSigma2[groups(y)];
+                    if (variance <= 0) throw std::invalid_argument("spread.file: zero spread for an orbital pair at one centre.");
+                    delta(x, y) = K*(shape/std::sqrt(variance) - 1/regularization);
+                }
+            }
+            onsiteClusters_.push_back(groups);
+            onsiteDelta_.push_back(delta);
+        }
+        std::cout << "On-site Coulomb from orbital spreads (" << spreadFile_ << "): " << groupSigma2.size()
+                  << " groups at " << centres.size() << " centres" << std::endl;
+    }
     if (this->potential_ == "coulomb") this->ewaldShortDirect_ = ewaldShortRange(system->meshBZ, true);
     if (this->exchange && (this->exchangePotential_ == "coulomb" || this->exchangePotential_ == "ccoulomb"))
         this->ewaldShortExchange_ = ewaldShortRange(this->Q, false).slice(0);
@@ -1654,6 +1696,19 @@ std::complex<double> ExcitonTB::reciprocalInteractionTerm(const arma::cx_vec& co
             term += arma::cdot(A, S*B);
             // The 2D direct term drops the q = 0 Fourier component (coulomb_2D_FT(0) = 0): drop its short-range
             // share, 4 sqrt(pi) sigma e^2/(4 pi eps0 eps A), too. In the exchange sum(A) = sum(B) = 0 at Q = 0.
+            if (!onsiteDelta_.empty()){
+                // Spread-based on-site value, replacing the regularized one held by S at d = 0
+                arma::cx_vec Ag(onsiteGroup_.max() + 1, arma::fill::zeros), Bg(onsiteGroup_.max() + 1, arma::fill::zeros);
+                for (arma::uword i = 0; i < onsiteGroup_.n_elem; i++){
+                    Ag(onsiteGroup_(i)) += std::conj(coefsK2Q(i))*coefsKQ(i);
+                    Bg(onsiteGroup_(i)) += std::conj(coefsK2(i))*coefsK(i);
+                }
+                const double scale = screened ? 1/std::sqrt(epsPar_*epsPerp_) : 1;
+                for (std::size_t c = 0; c < onsiteClusters_.size(); c++){
+                    const arma::uvec& g = onsiteClusters_[c];
+                    term += scale*arma::cdot(arma::cx_vec(Ag(g)), onsiteDelta_[c]*arma::cx_vec(Bg(g)));
+                }
+            }
             if (screened && system->ndim != 3 && arma::norm(k_eff) < 1E-10){
                 term -= ec*1E10/(4*PI*eps0)*4*std::sqrt(PI)*ewaldSigma_/(std::sqrt(epsPar_*epsPerp_)*system->unitCellArea)
                         *std::conj(arma::sum(A))*arma::sum(B);
