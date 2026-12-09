@@ -88,9 +88,9 @@ void ExcitonConfiguration::parseContent(){
             excitonInfo.epsPar  = eps[0];
             excitonInfo.epsPerp = eps[1];
         }
-        else if(arg == "spread.file"){
+        else if(arg == "formfactor.file"){
             std::istringstream line(content[0]);
-            line >> excitonInfo.spreadFile;
+            line >> excitonInfo.formfactorFile;
         }
         else if(arg == "spin"){
             std::string str = parseWord(content[0]);
@@ -224,8 +224,8 @@ void ExcitonConfiguration::checkContentCoherence(){
                                     "'ccoulomb' (Coulomb screened by the bands outside the BSE window) "
                                     "or 'crpa' (q2d_atomic, RPA screening by the bands outside the BSE window).");
     }
-    if (!excitonInfo.spreadFile.empty() && excitonInfo.mode != "reciprocalspace"){
-        throw std::invalid_argument("'spread.file' sets the on-site value of the reciprocal-space Coulomb kernel: set 'gcutoff'.");
+    if (!excitonInfo.formfactorFile.empty() && excitonInfo.mode != "reciprocalspace"){
+        throw std::invalid_argument("'formfactor.file' in the exciton file sets the on-site value of the reciprocal-space Coulomb kernel: set 'gcutoff'.");
     }
     if (excitonInfo.exchange && excitonInfo.exchangePotential == "ccoulomb" && excitonInfo.mode != "reciprocalspace"){
         throw std::invalid_argument("'exchange.potential ccoulomb' is computed in reciprocal space: set 'gcutoff'.");

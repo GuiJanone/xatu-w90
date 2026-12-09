@@ -101,7 +101,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         arma::uvec orbitalAtom_;
         arma::cx_cube ewaldShortDirect_;
         arma::cx_mat ewaldShortExchange_;
-        // spread.file: on-site Coulomb from Gaussian orbitals. Orbitals of equal spread at one centre form a group;
+        // formfactor.file of the exciton file: on-site Coulomb from Gaussian orbitals. Orbitals of equal spread at one centre form a group;
         // onsiteDelta_ holds, per centre, U(group, group') - e^2/(4 pi eps0 a) over its groups.
         std::string spreadFile_;
         arma::uvec onsiteGroup_;
@@ -362,7 +362,7 @@ class ExcitonTB : public Exciton<SystemTB> {
         void ensureAtomicPlanes();
         // Reads and checks the formfactor.file sidecar against the orbitals of the system.
         void readFormFactor(const std::string& filename);
-        // Strict reader of a crystal2wannier --spread sidecar (formfactor.file, spread.file): basisdim x 3 variances.
+        // Strict reader of a crystal2wannier --spread sidecar (formfactor.file): basisdim x 3 variances.
         arma::mat readOrbitalSpreads(const std::string& filename, const std::string& key) const;
         // Groups the orbitals of each plane into channels of equal z width (formfactor.ztol).
         void buildFormFactorChannels();

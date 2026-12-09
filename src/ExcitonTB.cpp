@@ -137,7 +137,7 @@ void ExcitonTB::initializeExcitonAttributes(const ExcitonConfiguration& cfg){
     this->epsPar_  = cfg.excitonInfo.epsPar;
     this->epsPerp_ = cfg.excitonInfo.epsPerp;
     this->g_s_ = cfg.excitonInfo.spin ? 1 : 2;  // the screening file, when given, sets it again
-    this->spreadFile_ = cfg.excitonInfo.spreadFile;
+    this->spreadFile_ = cfg.excitonInfo.formfactorFile;
 
     this->percentage_ = percentage;
     this->layerSplits_ = cfg.excitonInfo.layerZcuts.is_empty()
@@ -1130,11 +1130,13 @@ void ExcitonTB::initializeEwald(){
     for (int a = 0, it = 0; a < system->natoms; a++){
         for (arma::uword o = 0; o < system->orbitals(system->motif.row(a)(3)); o++) orbitalAtom_(it++) = a;
     }
-    // spread.file: same-centre orbital pairs (in-plane centre for the strict 2D kernel) interact as Gaussians of
-    // variance sigma^2 = tr(s)/3 (3D) or (s_xx + s_yy)/2 (2D) instead of through the regularization length
+    // formfactor.file: same-centre orbital pairs (in-plane centre for the strict 2D kernel) interact as Gaussians of
+    // variance tr(s)/3 (3D) or (s_xx + s_yy)/2 (2D), not via the regularization. With a screening file it is that
+    // file's key, and the exciton-file one is ignored.
     onsiteGroup_.reset(); onsiteClusters_.clear(); onsiteDelta_.clear();
-    if (!spreadFile_.empty()){
-        const arma::mat s = readOrbitalSpreads(spreadFile_, "spread.file");
+    const std::string spreads = this->isscreeningset ? formFactorFile_ : spreadFile_;
+    if (!spreads.empty()){
+        const arma::mat s = readOrbitalSpreads(spreads, "formfactor.file");
         const bool bulk = system->ndim == 3;
         const arma::vec sigma2 = bulk ? arma::vec(arma::mean(s, 1)) : arma::vec(0.5*(s.col(0) + s.col(1)));
         const double K = ec*1E10/(4*PI*eps0), shape = bulk ? std::sqrt(2/PI) : std::sqrt(PI/2);
@@ -1161,14 +1163,14 @@ void ExcitonTB::initializeEwald(){
             for (arma::uword x = 0; x < groups.n_elem; x++){
                 for (arma::uword y = 0; y < groups.n_elem; y++){
                     const double variance = groupSigma2[groups(x)] + groupSigma2[groups(y)];
-                    if (variance <= 0) throw std::invalid_argument("spread.file: zero spread for an orbital pair at one centre.");
+                    if (variance <= 0) throw std::invalid_argument("formfactor.file: zero spread for an orbital pair at one centre.");
                     delta(x, y) = K*(shape/std::sqrt(variance) - 1/regularization);
                 }
             }
             onsiteClusters_.push_back(groups);
             onsiteDelta_.push_back(delta);
         }
-        std::cout << "On-site Coulomb from orbital spreads (" << spreadFile_ << "): " << groupSigma2.size()
+        std::cout << "On-site Coulomb from orbital spreads (" << spreads << "): " << groupSigma2.size()
                   << " groups at " << centres.size() << " centres" << std::endl;
     }
     if (this->potential_ == "coulomb") this->ewaldShortDirect_ = ewaldShortRange(system->meshBZ, true);
