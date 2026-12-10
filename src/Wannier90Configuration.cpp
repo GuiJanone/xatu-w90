@@ -212,6 +212,7 @@ namespace xatu {
                     Rhop(i)(ii-1, jj-1, 2) = std::complex<double>(a3, a3j);
                     iss.clear();
                 }
+            Rhop(i) /= Degen(i);  // same double-counting correction as H(R) and S(R)
             }
         }
 

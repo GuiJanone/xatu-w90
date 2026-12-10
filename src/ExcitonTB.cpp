@@ -309,12 +309,14 @@ void ExcitonTB::initializeScreeningAttributes(const ScreeningConfiguration& cfg)
         throw std::invalid_argument("Atomic screening requires reciprocalspace mode.");
     this->invalidateScreeningCaches();
     this->atomicPlaneZ_.reset();
-    this->atomPlaneIndex_.reset();
+    this->orbitalPlane_.reset();
+    this->orbitalHeight_.reset();
     this->formFactor_ = !cfg.screeningInfo.formfactor_file.empty();
     this->formFactorFile_ = cfg.screeningInfo.formfactor_file;
     this->formFactorZtol_ = this->formFactor_ ? cfg.screeningInfo.formfactor_ztol : 0.01;
     this->orbitalSpread_.reset();
     this->channelsReported_ = false;
+    if (screeningMode == "q2d_atomic" || screeningMode == "q2d_averaged") this->resolveOrbitalHeights();
     if (this->formFactor_) this->readFormFactor(this->formFactorFile_);
     if (screeningMode == "q2d_atomic" || screeningMode == "q2d_averaged") this->eigvalKStack_.reset();
 
@@ -4709,6 +4711,9 @@ std::vector<std::pair<std::string, std::string>> ExcitonTB::screeningSignature()
         {"hamiltonian", arrayFingerprint(system->hamiltonianMatrices)},
         {"overlap", arrayFingerprint(system->overlapMatrices)}
     };
+    // Non-orthogonal models only, so that files of orthonormal models keep matching.
+    if ((screeningMode_ == "q2d_atomic" || screeningMode_ == "q2d_averaged") && !system->overlapMatrices.empty())
+        signature.push_back({"orbitalcentres", "lowdin " + arrayFingerprint(orbitalHeight_)});
     // Only with the form factor, so that files written without it keep matching.
     if (formFactor_){
         signature.push_back({"formfactor", arrayFingerprint(orbitalSpread_) + " ztol " + number(formFactorZtol_)});

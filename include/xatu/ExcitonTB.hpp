@@ -70,7 +70,7 @@ struct AtomicZDecomposition {
 /**
  * Screening results that depend on electronic-structure inputs, cleared as one unit.
  * @details Holds only what goes stale when the bands, gauge, gauge-dependent k states or
- * the q=0 percentage change. Deliberately excludes atomicPlaneZ_ and atomPlaneIndex_:
+ * the q=0 percentage change. Deliberately excludes atomicPlaneZ_ and orbitalPlane_:
  * those follow from the motif, not from any of those inputs, so clearing them here
  * would be wrong.
  * W00_at_0_ and V00_at_0_ stay outside too: they are recomputed inside the same
@@ -140,7 +140,10 @@ class ExcitonTB : public Exciton<SystemTB> {
         bool zaverage_zmin_set_ = false;
         bool zaverage_zmax_set_ = false;
         arma::vec atomicPlaneZ_;
-        arma::uvec atomPlaneIndex_;
+        // Per orbital: height of its charge and the plane it belongs to. For a non-orthogonal model
+        // the height is that of the Lowdin orbital <phi|z|phi>, otherwise the motif height.
+        arma::vec orbitalHeight_;
+        arma::uvec orbitalPlane_;
         // Index space of the z-resolved matrices, index = G*Nchannels + channel. Without the
         // form factor the channels are the planes themselves, with zero width.
         arma::vec atomicChannelZ_, atomicChannelSigmaZ_;
@@ -400,6 +403,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         void solveScreeningBands(arma::rowvec&, arma::vec&, arma::cx_mat&) const;
         void applyScissor(arma::vec&) const;
         std::vector<std::pair<std::string, std::string>> screeningSignature() const;
+        arma::vec lowdinOrbitalHeights() const;
+        void resolveOrbitalHeights();
         void checkDecoupledWindow(const arma::mat& energies) const;
         void diagonalizeAuxiliaryMesh();
         void invalidateScreeningCaches();

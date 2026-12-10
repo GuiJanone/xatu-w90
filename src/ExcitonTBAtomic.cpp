@@ -17,12 +17,28 @@ void ExcitonTB::ensureAtomicPlanes() {
     if (!atomicPlaneZ_.is_empty()) return;
     const arma::vec z = system_->motif.col(2);
     if (z.is_empty() || !z.is_finite()) throw std::invalid_argument("Invalid atomic heights.");
-    // Only exactly equal heights are merged; all complex in-plane phases survive.
-    atomicPlaneZ_ = arma::unique(z);
-    atomPlaneIndex_.set_size(z.n_elem);
-    for (arma::uword a=0; a<z.n_elem; ++a) {
-        const arma::uvec match = arma::find(atomicPlaneZ_ == z(a));
-        atomPlaneIndex_(a) = match(0);
+    resolveOrbitalHeights();
+    const arma::vec& zo = orbitalHeight_;
+    orbitalPlane_.set_size(zo.n_elem);
+    if (system_->overlapMatrices.empty()) {
+        // Only exactly equal heights are merged; all complex in-plane phases survive.
+        atomicPlaneZ_ = arma::unique(zo);
+        for (arma::uword a=0; a<zo.n_elem; ++a)
+            orbitalPlane_(a) = arma::uvec(arma::find(atomicPlaneZ_ == zo(a), 1))(0);
+    }
+    else {
+        // Lowdin heights are never exactly equal: group within formfactor.ztol, each plane at the
+        // mean height of its members.
+        const arma::uvec order = arma::stable_sort_index(zo);
+        std::vector<double> planes;
+        for (arma::uword start=0, end; start<order.n_elem; start=end) {
+            end = start;
+            while (end<order.n_elem && zo(order(end))-zo(order(start))<formFactorZtol_) ++end;
+            const arma::uvec group = order.subvec(start, end-1);
+            orbitalPlane_(group).fill(planes.size());
+            planes.push_back(arma::mean(zo(group)));
+        }
+        atomicPlaneZ_ = arma::vec(planes);
     }
     if (trunreciprocalLattice_.is_empty() || arma::norm(trunreciprocalLattice_.row(0))>1e-7)
         throw std::invalid_argument("Atomic screening requires G=0 first.");
@@ -101,6 +117,54 @@ arma::mat ExcitonTB::readOrbitalSpreads(const std::string& filename, const std::
     return spread;
 }
 
+/**
+ * Height <phi_a|z|phi_a> = (1/N_k) sum_k [S^-1/2 Z S^-1/2]_aa of the Lowdin orbitals phi = chi S^-1/2, on
+ * a Gamma-centred max(ncell,12)^ndim mesh. The BSE works in the Lowdin basis, so its orbital charge sits
+ * at this height, not at the position of the non-orthogonal orbital chi. The k sum is serial so the
+ * result does not depend on the thread count.
+ */
+arma::vec ExcitonTB::lowdinOrbitalHeights() const {
+    if (system_->Rhop.n_elem != system_->unitCellList.n_rows)
+        throw std::runtime_error("Non-orthogonal model without position matrices: the Lowdin orbital "
+                                 "centres, which the q2d screening needs, cannot be computed.");
+    const int n = std::max<int>(ncell, 12), ndim = system_->ndim;
+    const arma::uword norb = system_->basisdim, nR = system_->unitCellList.n_rows;
+    const arma::uword nk = static_cast<arma::uword>(std::llround(std::pow(n, ndim)));
+    arma::mat contribution(norb, nk);
+    #pragma omp parallel for schedule(static)
+    for (arma::uword ik = 0; ik < nk; ++ik) {
+        arma::rowvec k(3, arma::fill::zeros);
+        arma::uword rest = ik;
+        for (int j = ndim - 1; j >= 0; --j, rest /= n)
+            k += (2.0*(rest % n) + (n % 2) - n)/(2.0*n) * system_->reciprocalLattice.row(j);
+        arma::cx_mat Z(norb, norb, arma::fill::zeros);
+        for (arma::uword iR = 0; iR < nR; ++iR)
+            Z += system_->Rhop(iR).slice(2) * std::exp(std::complex<double>(0, arma::dot(k, system_->unitCellList.row(iR))));
+        const arma::cx_mat sRoot = system_->lowdinMatrix(k);
+        const arma::cx_mat T = sRoot*Z*sRoot;
+        contribution.col(ik) = arma::real(T.diag());
+    }
+    arma::vec height(norb, arma::fill::zeros);
+    for (arma::uword ik = 0; ik < nk; ++ik) height += contribution.col(ik);
+    return height/static_cast<double>(nk);
+}
+
+void ExcitonTB::resolveOrbitalHeights() {
+    const arma::uword norb = system_->basisdim;
+    if (orbitalHeight_.n_elem == norb) return;
+    arma::vec h(norb);
+    for (int a = 0, alpha = 0; a < system_->natoms; ++a)
+        for (arma::uword o = 0; o < system_->orbitals(system_->motif(a, 3)); ++o, ++alpha)
+            h(alpha) = system_->motif(a, 2);
+    if (!system_->overlapMatrices.empty()) {
+        const arma::vec lowdin = lowdinOrbitalHeights();
+        std::cout << "Non-orthogonal model: orbital charges placed at the Lowdin heights (largest shift from the "
+                     "motif height " << arma::abs(lowdin - h).max() << " Angstrom)." << std::endl;
+        h = lowdin;
+    }
+    orbitalHeight_ = h;
+}
+
 void ExcitonTB::readFormFactor(const std::string& filename) {
     orbitalSpread_ = readOrbitalSpreads(filename, "formfactor.file");
     orbitalSigmaPar2_ = 0.5*(orbitalSpread_.col(0) + orbitalSpread_.col(1));
@@ -117,10 +181,7 @@ void ExcitonTB::buildFormFactorChannels() {
     const arma::uword norb = system_->basisdim, nplanes = atomicPlaneZ_.n_elem;
     if (orbitalSpread_.n_rows != norb) throw std::runtime_error("Form factor: the sidecar was not read.");
     const arma::vec sigmaZ = arma::sqrt(orbitalSpread_.col(2));
-    arma::uvec orbitalPlane(norb);
-    for (int a = 0, alpha = 0; a < system_->natoms; ++a)
-        for (arma::uword o = 0; o < system_->orbitals(system_->motif(a, 3)); ++o, ++alpha)
-            orbitalPlane(alpha) = atomPlaneIndex_(a);
+    const arma::uvec& orbitalPlane = orbitalPlane_;
 
     std::vector<double> z, width;
     std::vector<arma::uword> plane, count;
@@ -462,16 +523,19 @@ arma::cx_vec ExcitonTB::blochAtomicDensityFactor(const arma::cx_vec& coefs1,
         }
         return density;
     }
-    const arma::cx_vec w = blochAtomOrbitalAmplitudes(coefs1, k_coefs1, coefs2, k_coefs2,
-                                                      phase_k1, phase_k2, G, applyGaugeConversion);
-    arma::cx_vec density(atomicPlaneZ_.n_elem, arma::fill::zeros);
-    // Scatter each centre onto its plane, in the original order over a. Deliberately not a
-    // matrix product: that would turn an O(natoms) scatter into O(natoms*Nplanes) inside
-    // the hot BSE pair loop for nothing.
-    for (int a = 0; a < this->system->natoms; ++a) {
-        density(atomPlaneIndex_(a)) += w(a);
+    arma::cx_vec c1 = coefs1, c2 = coefs2;
+    if (applyGaugeConversion && this->gauge == "atomic") {
+        c1 = this->system_->latticeToAtomicGauge(coefs1, k_coefs1);
+        c2 = this->system_->latticeToAtomicGauge(coefs2, k_coefs2);
     }
-
+    const arma::rowvec K = phase_k1 - phase_k2 + G;
+    arma::cx_vec density(atomicPlaneZ_.n_elem, arma::fill::zeros);
+    // Scatter each orbital onto its plane (its own height: orbitals of one atom may differ).
+    for (int a = 0, alpha = 0; a < this->system->natoms; ++a) {
+        const std::complex<double> phase = std::exp(std::complex<double>(0, -arma::dot(K, this->system->motif.row(a).subvec(0, 2))));
+        for (arma::uword o = 0; o < this->system->orbitals(this->system->motif(a, 3)); ++o, ++alpha)
+            density(orbitalPlane_(alpha)) += std::conj(c1(alpha)) * c2(alpha) * phase;
+    }
     return density;
 }
 
@@ -494,7 +558,7 @@ arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q, bool 
     std::vector<arma::uword> siteAtom, siteChannel, siteOrbital;
     for (int a = 0, alpha = 0; a < system->natoms; ++a) {
         for (arma::uword o = 0; o < system->orbitals(system->motif(a, 3)); ++o, ++alpha) {
-            const arma::uword channel = formFactor_ ? orbitalChannel_(alpha) : atomPlaneIndex_(a);
+            const arma::uword channel = formFactor_ ? orbitalChannel_(alpha) : orbitalPlane_(alpha);
             arma::uword s = 0;
             while (s < siteAtom.size() && !(siteAtom[s] == static_cast<arma::uword>(a) && siteChannel[s] == channel &&
                    (!formFactor_ || orbitalSigmaPar2_(siteOrbital[s]) == orbitalSigmaPar2_(alpha)))) ++s;
