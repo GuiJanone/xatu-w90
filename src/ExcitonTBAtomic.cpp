@@ -1,3 +1,4 @@
+#include <exception>
 #include "xatu/ExcitonTB.hpp"
 #include "xatu/utils.hpp"
 #include <fstream>
@@ -5,6 +6,11 @@
 #include <iomanip>
 #include <cmath>
 #include <algorithm>
+
+// BLAS Hermitian rank-k update, C = alpha A A^dagger + beta C
+extern "C" void zherk_(char* uplo, char* trans, arma::blas_int* n, arma::blas_int* k, double* alpha,
+                       std::complex<double>* a, arma::blas_int* lda, double* beta, std::complex<double>* c,
+                       arma::blas_int* ldc, std::size_t, std::size_t);
 
 namespace xatu {
 void ExcitonTB::ensureAtomicPlanes() {
@@ -393,8 +399,17 @@ void ExcitonTB::buildAtomicWStack() {
                       + " q points of the BSE k mesh", qs.n_rows);
     for (arma::uword iq=0; iq<qs.n_rows; ++iq) {
         AtomicScreeningResult r=computeAtomicAtQ(qs.row(iq));
-        if (keepBare) bare[iq]=std::move(r.B);
-        stack[iq]=std::move(r.W);
+        if (iq == 0) {
+            // All matrices of the stack are allocated before the next q point: each solve frees temporaries of the
+            // same size, and storing the results between them fragmented the heap (In2Se3, 483 x 483 per q: the
+            // stack took 6.8 MB per q point instead of 3.7 MB)
+            for (arma::uword jq=1; jq<qs.n_rows; ++jq) {
+                stack[jq].set_size(r.W.n_rows, r.W.n_cols);
+                if (keepBare) bare[jq].set_size(r.B.n_rows, r.B.n_cols);
+            }
+        }
+        if (keepBare) bare[iq]=r.B;
+        stack[iq]=r.W;
         progress.tick();
     }
     progress.finish();
@@ -596,10 +611,13 @@ arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q, bool 
     const int max_threads = omp_get_max_threads();
     std::vector<arma::cx_mat> M_local(max_threads, arma::cx_mat(nSites, nSites, arma::fill::zeros));
 
+    // M = sum_t w_t z_t z_t^dagger with real weights w_t, as two rank-k updates (zherk, lower triangle):
+    // the columns sqrt|w_t| z_t with w_t < 0 are stored from the front of Y, those with w_t > 0 from the back
+    const arma::uword maxCols = 2*nTransV*nTransC;
     #pragma omp parallel
     {
-        arma::cx_mat Z(nSites, 2*nTransV*nTransC);
-        arma::cx_rowvec weight(2*nTransV*nTransC);
+        arma::cx_mat Y(nSites, std::max<arma::uword>(maxCols, 1));
+        arma::cx_vec za(nSites), zb(nSites);
         arma::cx_mat& M = M_local[omp_get_thread_num()];
 
         #pragma omp for schedule(dynamic)
@@ -608,30 +626,62 @@ arma::cx_mat ExcitonTB::computeAtomicPolarizability(const arma::rowvec& q, bool 
             const arma::cx_mat& Ukq = eigveckqStack_.slice(ik);
             const arma::vec& Ek = eigvalkStack_.col(ik);
             const arma::vec& Ekq = eigvalkqStack_.col(ik);
-            Z.zeros();
-            arma::uword col = 0;
+            arma::uword nneg = 0, npos = 0;
             for (int jc = 0; jc < nTransC; ++jc) {
                 for (int jv = 0; jv < nTransV; ++jv) {
                     const int iv = nvbands - 1 - jv, ic = nvbands + jc;
                     if (inWindow(iv, ic)) continue;
                     // c at k with v at k+q, then v at k with c at k+q
+                    za.zeros();
+                    zb.zeros();
                     for (arma::uword alpha = 0; alpha < dim; ++alpha) {
-                        Z(orbitalSite(alpha), col) += std::conj(Uk(alpha, ic))*Ukq(alpha, iv);
-                        Z(orbitalSite(alpha), col + 1) += std::conj(Uk(alpha, iv))*Ukq(alpha, ic);
+                        za(orbitalSite(alpha)) += std::conj(Uk(alpha, ic))*Ukq(alpha, iv);
+                        zb(orbitalSite(alpha)) += std::conj(Uk(alpha, iv))*Ukq(alpha, ic);
                     }
-                    weight(col) = 1.0/(Ekq(iv) - Ek(ic));
-                    weight(col + 1) = 1.0/(Ek(iv) - Ekq(ic));
-                    col += 2;
+                    double wa = 1.0/(Ekq(iv) - Ek(ic));
+                    double wb = 1.0/(Ek(iv) - Ekq(ic));
+                    if (wa < 0) {
+                        Y.col(nneg) = std::sqrt(-wa)*za;
+                        nneg++;
+                    }
+                    else {
+                        Y.col(maxCols - 1 - npos) = std::sqrt(wa)*za;
+                        npos++;
+                    }
+                    if (wb < 0) {
+                        Y.col(nneg) = std::sqrt(-wb)*zb;
+                        nneg++;
+                    }
+                    else {
+                        Y.col(maxCols - 1 - npos) = std::sqrt(wb)*zb;
+                        npos++;
+                    }
                 }
             }
-            if (col == 0) continue;
-            const arma::cx_mat Zt = Z.head_cols(col);
-            M += (Zt.each_row() % weight.head(col)) * Zt.t();
+            char uplo = 'L', trans = 'N';
+            arma::blas_int n = nSites, lda = nSites;
+            double beta = 1.0;
+            if (nneg > 0) {
+                arma::blas_int kk = nneg;
+                double alpha = -1.0;
+                zherk_(&uplo, &trans, &n, &kk, &alpha, Y.memptr(), &lda, &beta, M.memptr(), &n, 1, 1);
+            }
+            if (npos > 0) {
+                arma::blas_int kk = npos;
+                double alpha = 1.0;
+                zherk_(&uplo, &trans, &n, &kk, &alpha, Y.colptr(maxCols - npos), &lda, &beta, M.memptr(), &n, 1, 1);
+            }
         }
     }
 
     arma::cx_mat M(nSites, nSites, arma::fill::zeros);
     for (const arma::cx_mat& M_private : M_local) M += M_private;
+    // Upper triangle from the lower one, filled by zherk
+    for (arma::uword col = 0; col < nSites; col++) {
+        for (arma::uword row = 0; row < col; row++) {
+            M(row, col) = std::conj(M(col, row));
+        }
+    }
     arma::cx_mat P = S * M * S.t();
     P *= static_cast<double>(this->g_s) / static_cast<double>(nk);
 
@@ -890,57 +940,153 @@ void ExcitonTB::atomicDirectKernel(const arma::imat& basis, arma::cx_mat& K) {
         return static_cast<arma::uword>(std::lower_bound(bands.begin(), bands.end(), band) - bands.begin());
     };
 
-    #pragma omp parallel for schedule(dynamic)
-    for (arma::uword p = 0; p < pairs.size(); ++p) {
-        const arma::uword ka = pairs[p].first, kb = pairs[p].second;
-        const std::vector<arma::uword>& A = rowsOfK[ka];
-        const std::vector<arma::uword>& B = rowsOfK[kb];
-        const arma::rowvec k = system->kpoints.row(ka), k2 = system->kpoints.row(kb);
-        const arma::rowvec kQ = k + Q, k2Q = k2 + Q;
+    // Position of the atom of each orbital, and the row of the density it contributes to (as in
+    // blochAtomicDensityFactor)
+    const arma::uword dim = system->basisdim;
+    arma::mat orbitalPosition(dim, 3);
+    arma::uvec orbitalRow(dim);
+    int orb = 0;
+    for (int a = 0; a < system->natoms; a++) {
+        for (arma::uword o = 0; o < system->orbitals(system->motif(a, 3)); o++) {
+            orbitalPosition.row(orb) = system->motif.row(a).subvec(0, 2);
+            orbitalRow(orb) = formFactor_ ? orbitalChannel_(orb) : orbitalPlane_(orb);
+            orb++;
+        }
+    }
 
-        const arma::rowvec k_dif = k - k2;
-        const int k_eff_index = system_->findEquivalentPointBZ(k_dif, ncell);
+    // k pairs grouped by their screening point q = k - k': the pairs of one group share W(q), which then
+    // multiplies the densities of up to chunkPairs pairs in a single product
+    std::vector<int> qOfPair(pairs.size());
+    for (arma::uword p = 0; p < pairs.size(); p++) {
+        qOfPair[p] = system_->findEquivalentPointBZ(system->kpoints.row(pairs[p].first) - system->kpoints.row(pairs[p].second), ncell);
+    }
+    std::vector<arma::uword> order(pairs.size());
+    for (arma::uword p = 0; p < order.size(); p++) {
+        order[p] = p;
+    }
+    std::stable_sort(order.begin(), order.end(), [&](arma::uword x, arma::uword y) { return qOfPair[x] < qOfPair[y]; });
+    const arma::uword chunkPairs = 32;
+    // Chunks of the sorted list, [begin, end)
+    std::vector<std::pair<arma::uword, arma::uword>> chunks;
+    arma::uword s0 = 0;
+    while (s0 < order.size()) {
+        arma::uword e0 = s0;
+        while (e0 < order.size() && e0 - s0 < chunkPairs && qOfPair[order[e0]] == qOfPair[order[s0]]) {
+            e0++;
+        }
+        chunks.push_back(std::make_pair(s0, e0));
+        s0 = e0;
+    }
+
+    // An exception thrown inside the parallel loop is rethrown after it
+    std::exception_ptr failure = nullptr;
+    #pragma omp parallel for schedule(dynamic)
+    for (arma::uword ic = 0; ic < chunks.size(); ic++) {
+      try {
+        const arma::uword np = chunks[ic].second - chunks[ic].first;
+        const int k_eff_index = qOfPair[order[chunks[ic].first]];
         if (k_eff_index < 0 || static_cast<size_t>(k_eff_index) >= screeningCache_.atomicW.size() ||
             static_cast<arma::uword>(k_eff_index) >= system_->meshBZ.n_rows)
             throw std::runtime_error("q2d_atomic BSE: invalid screening q index.");
         const arma::rowvec k_eff = system_->meshBZ.row(k_eff_index);
-        const arma::rowvec g = Gc_exciton_ < 1E-6 ? arma::rowvec(3, arma::fill::zeros) : arma::rowvec(k_dif - k_eff);
         const arma::cx_mat& W = screeningCache_.atomicW[k_eff_index];
         if (W.n_rows != Ntot || W.n_cols != Ntot)
             throw std::runtime_error("q2d_atomic BSE: W dimension does not match nGs_screening*Nz.");
 
-        const std::vector<int> cA = bandsOf(A, ccol), cB = bandsOf(B, ccol), vA = bandsOf(A, vcol), vB = bandsOf(B, vcol);
-        // Columns (a, b) -> a*|B bands| + b, with the density of atomicRPAInteractionTerm.
-        auto densities = [&](const arma::cx_cube& stack, const std::vector<int>& bandsA, const std::vector<int>& bandsB,
-                             const arma::rowvec& pA, const arma::rowvec& pB) {
-            arma::cx_mat R(Ntot, bandsA.size()*bandsB.size(), arma::fill::zeros);
-            for (arma::uword b = 0; b < bandsB.size(); ++b) {
-                const arma::cx_vec coefsB = bseCoefficients(stack, kb, bandsB[b]);
-                for (arma::uword a = 0; a < bandsA.size(); ++a) {
-                    const arma::cx_vec coefsA = bseCoefficients(stack, ka, bandsA[a]);
-                    for (arma::uword ig = 0; ig < nGs; ++ig)
-                        R.col(a*bandsB.size() + b).subvec(ig*Nz, ig*Nz + Nz - 1) =
-                            blochAtomicDensityFactor(coefsB, pB, coefsA, pA, pA, pB, trunreciprocalLattice_.row(ig) - g, false);
+        std::vector<arma::cx_mat> RcOf(np), RvOf(np);
+        std::vector<std::vector<int>> cAOf(np), cBOf(np), vAOf(np), vBOf(np);
+        std::vector<arma::uword> vOffset(np + 1, 0), cOffset(np + 1, 0);
+        for (arma::uword t = 0; t < np; t++) {
+            const arma::uword ka = pairs[order[chunks[ic].first + t]].first, kb = pairs[order[chunks[ic].first + t]].second;
+            const std::vector<arma::uword>& A = rowsOfK[ka];
+            const std::vector<arma::uword>& B = rowsOfK[kb];
+            const arma::rowvec k = system->kpoints.row(ka), k2 = system->kpoints.row(kb);
+            const arma::rowvec k_dif = k - k2;
+            const arma::rowvec g = Gc_exciton_ < 1E-6 ? arma::rowvec(3, arma::fill::zeros) : arma::rowvec(k_dif - k_eff);
+
+            cAOf[t] = bandsOf(A, ccol);
+            cBOf[t] = bandsOf(B, ccol);
+            vAOf[t] = bandsOf(A, vcol);
+            vBOf[t] = bandsOf(B, vcol);
+            // Densities of blochAtomicDensityFactor for all band pairs at once, R = Agg P, with
+            // P(alpha, (a, b)) = conj(c_b(k', alpha)) c_a(k, alpha) and Agg the phase exp(-i K.t_alpha) (times the form
+            // factor) of each orbital at K = k - k' + G - g. K is the same for the conduction and valence densities.
+            arma::cx_mat Agg(Ntot, dim, arma::fill::zeros);
+            for (arma::uword ig = 0; ig < nGs; ig++) {
+                const arma::rowvec K = k - k2 + trunreciprocalLattice_.row(ig) - g;
+                const double K2 = arma::dot(K, K);
+                for (arma::uword alpha = 0; alpha < dim; alpha++) {
+                    std::complex<double> value = std::exp(std::complex<double>(0, -arma::dot(K, orbitalPosition.row(alpha))));
+                    if (formFactor_) {
+                        value *= std::exp(-0.5*K2*orbitalSigmaPar2_(alpha));
+                    }
+                    Agg(ig*Nz + orbitalRow(alpha), alpha) += value;
                 }
             }
-            return R;
-        };
-        const arma::cx_mat Rc = densities(eigvecKQStack, cA, cB, kQ, k2Q);
-        const arma::cx_mat Rv = densities(eigvecKStack, vA, vB, k, k2);
+            // Columns (a, b) -> a*|B bands| + b, with the density of atomicRPAInteractionTerm.
+            auto densities = [&](const arma::cx_cube& stack, const std::vector<int>& bandsA, const std::vector<int>& bandsB) {
+                arma::cx_mat P(dim, bandsA.size()*bandsB.size());
+                for (arma::uword b = 0; b < bandsB.size(); b++) {
+                    const arma::cx_vec coefsB = arma::conj(bseCoefficients(stack, kb, bandsB[b]));
+                    for (arma::uword a = 0; a < bandsA.size(); a++) {
+                        P.col(a*bandsB.size() + b) = coefsB % bseCoefficients(stack, ka, bandsA[a]);
+                    }
+                }
+                return arma::cx_mat(Agg*P);
+            };
+            RcOf[t] = densities(eigvecKQStack, cAOf[t], cBOf[t]);
+            RvOf[t] = densities(eigvecKStack, vAOf[t], vBOf[t]);
+            vOffset[t + 1] = vOffset[t] + RvOf[t].n_cols;
+            cOffset[t + 1] = cOffset[t] + RcOf[t].n_cols;
+        }
+        // W times the densities of all the pairs of the chunk in one product, on the side with fewer columns:
+        // W Rv, or W^dagger Rc
+        const bool rightSide = vOffset[np] <= cOffset[np];
+        const std::vector<arma::cx_mat>& sideOf = rightSide ? RvOf : RcOf;
+        const std::vector<arma::uword>& offset = rightSide ? vOffset : cOffset;
+        arma::cx_mat R(Ntot, offset[np]);
+        for (arma::uword t = 0; t < np; t++) {
+            R.cols(offset[t], offset[t + 1] - 1) = sideOf[t];
+        }
+        const arma::cx_mat WR = rightSide ? arma::cx_mat(W*R) : arma::cx_mat(W.t()*R);
 
-        arma::cx_mat D = Rc.t()*(W*Rv);
-        // The scalar q = 0 head enters only through the G = 0 block.
-        if (arma::norm(k_eff) < 1E-7)
-            D += W00_at_0_*(arma::sum(Rc.head_rows(Nz), 0).t()*arma::sum(Rv.head_rows(Nz), 0));
-        D /= static_cast<double>(totalCells);
-        if (!D.is_finite())
-            throw std::runtime_error("q2d_atomic BSE: non-finite screened interaction term.");
-
-        for (arma::uword i : A)
-            for (arma::uword j : B)
-                if (i <= j)
-                    K(i, j) = D(position(cA, ccol[i])*cB.size() + position(cB, ccol[j]),
-                                position(vA, vcol[i])*vB.size() + position(vB, vcol[j]));
+        for (arma::uword t = 0; t < np; t++) {
+            const arma::uword ka = pairs[order[chunks[ic].first + t]].first, kb = pairs[order[chunks[ic].first + t]].second;
+            const std::vector<arma::uword>& A = rowsOfK[ka];
+            const std::vector<arma::uword>& B = rowsOfK[kb];
+            const arma::cx_mat& Rc = RcOf[t];
+            const arma::cx_mat& Rv = RvOf[t];
+            // Rc^dagger W Rv; the q = 0 head enters only through the G = 0 block
+            arma::cx_mat D = rightSide ? arma::cx_mat(Rc.t()*WR.cols(vOffset[t], vOffset[t + 1] - 1))
+                                       : arma::cx_mat(WR.cols(cOffset[t], cOffset[t + 1] - 1).t()*Rv);
+            if (arma::norm(k_eff) < 1E-7)
+                D += W00_at_0_*(arma::sum(Rc.head_rows(Nz), 0).t()*arma::sum(Rv.head_rows(Nz), 0));
+            D /= static_cast<double>(totalCells);
+            if (!D.is_finite())
+                throw std::runtime_error("q2d_atomic BSE: non-finite screened interaction term.");
+            const std::vector<int>& cA = cAOf[t]; const std::vector<int>& cB = cBOf[t];
+            const std::vector<int>& vA = vAOf[t]; const std::vector<int>& vB = vBOf[t];
+            for (arma::uword i : A) {
+                for (arma::uword j : B) {
+                    if (i <= j) {
+                        K(i, j) = D(position(cA, ccol[i])*cB.size() + position(cB, ccol[j]),
+                                    position(vA, vcol[i])*vB.size() + position(vB, vcol[j]));
+                    }
+                }
+            }
+        }
+      }
+      catch (...) {
+        #pragma omp critical(xatu_atomic_failure)
+        {
+            if (!failure) {
+                failure = std::current_exception();
+            }
+        }
+      }
+    }
+    if (failure) {
+        std::rethrow_exception(failure);
     }
 }
 

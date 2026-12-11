@@ -738,32 +738,52 @@ bool block_krylov_extremal(const std::function<void(arma::cx_mat&)>& op, long lo
     report = KrylovReport();
     report.block = b;
 
+    // The basis V, its image AV = A V and the projection P = V^H A V are allocated once at their largest size (Dmax
+    // columns): the basis grows in place and only the new rows and columns of P are computed each iteration (a basis
+    // rebuilt by appending columns copied V and AV every iteration and recomputed all of P).
+    arma::cx_mat V(n, Dmax), AV(n, Dmax), P(Dmax, Dmax);
+    long long D = keep;
+    // Applies the operator to columns [c0, c0 + nc) of AV in place (the alias shares AV's memory)
+    auto applyOp = [&](long long c0, long long nc){
+        arma::cx_mat block(AV.colptr(c0), n, nc, false, true);
+        op(block);
+    };
+
     // Deterministic random start (a local generator: Armadillo's global RNG is left alone)
     std::mt19937_64 gen(20261010);
     std::normal_distribution<double> nd(0.0, 1.0);
-    arma::cx_mat V(n, keep), Rq;
-    for (arma::uword j = 0; j < V.n_cols; j++)
-        for (arma::uword i = 0; i < V.n_rows; i++) V(i, j) = std::complex<double>(nd(gen), nd(gen));
-    arma::qr_econ(V, Rq, arma::cx_mat(V));
-    arma::cx_mat AV = V;
-    op(AV);
+    {
+        arma::cx_mat start(n, keep), Q0, Rq;
+        for (arma::uword j = 0; j < start.n_cols; j++)
+            for (arma::uword i = 0; i < start.n_rows; i++) start(i, j) = std::complex<double>(nd(gen), nd(gen));
+        arma::qr_econ(Q0, Rq, start);
+        V.cols(0, keep - 1) = Q0;
+    }
+    AV.cols(0, keep - 1) = V.cols(0, keep - 1);
+    applyOp(0, keep);
+    P.submat(0, 0, keep - 1, keep - 1) = V.cols(0, keep - 1).t()*AV.cols(0, keep - 1);
     report.applications = keep;
 
     for (int it = 1; it <= maxit; it++){
         report.iterations = it;
-        arma::cx_mat H = V.t()*AV;
+        arma::cx_mat H = P.submat(0, 0, D - 1, D - 1);
         H = 0.5*(H + H.t());
         arma::vec th;
         arma::cx_mat Y;
         arma::eig_sym(th, Y, H);
-        const long long D = V.n_cols;
         // Wanted Ritz pairs (both ends) and, to fill the expansion block, the pairs just beyond them
         arma::uvec w(nw);
-        for (long long a = 0; a < nlow; a++) w(a) = a;
-        for (long long a = 0; a < nhigh; a++) w(nlow + a) = D - nhigh + a;
-        arma::cx_mat Xw = V*Y.cols(w);
-        arma::cx_mat R = AV*Y.cols(w);
-        for (long long c = 0; c < nw; c++) R.col(c) -= th(w(c))*Xw.col(c);
+        for (long long a = 0; a < nlow; a++){
+            w(a) = a;
+        }
+        for (long long a = 0; a < nhigh; a++){
+            w(nlow + a) = D - nhigh + a;
+        }
+        arma::cx_mat Xw = V.cols(0, D - 1)*Y.cols(w);
+        arma::cx_mat R = AV.cols(0, D - 1)*Y.cols(w);
+        for (long long c = 0; c < nw; c++){
+            R.col(c) -= th(w(c))*Xw.col(c);
+        }
         std::vector<std::pair<double, arma::uword>> unc;
         double worst = 0.0;
         for (long long c = 0; c < nw; c++){
@@ -787,39 +807,60 @@ bool block_krylov_extremal(const std::function<void(arma::cx_mat&)>& op, long lo
         std::sort(unc.rbegin(), unc.rend());
         long long nb = std::min<long long>(b, unc.size());
         arma::uvec pick(nb);
-        for (long long a = 0; a < nb; a++) pick(a) = unc[a].second;
+        for (long long a = 0; a < nb; a++){
+            pick(a) = unc[a].second;
+        }
         arma::cx_mat Wn = R.cols(pick);
         if (nb < b){
             long long extra = std::min<long long>(b - nb, D - nw);
             long long el = nlow > 0 ? (nhigh > 0 ? extra/2 : extra) : 0, eh = extra - el;
             arma::uvec ib(el + eh);
-            for (long long a = 0; a < el; a++) ib(a) = nlow + a;
-            for (long long a = 0; a < eh; a++) ib(el + a) = D - nhigh - 1 - a;
+            for (long long a = 0; a < el; a++){
+                ib(a) = nlow + a;
+            }
+            for (long long a = 0; a < eh; a++){
+                ib(el + a) = D - nhigh - 1 - a;
+            }
             if (ib.n_elem > 0){
-                arma::cx_mat Rb = AV*Y.cols(ib) - V*Y.cols(ib)*arma::diagmat(arma::cx_vec(th(ib), arma::zeros<arma::vec>(ib.n_elem)));
+                arma::cx_mat Rb = AV.cols(0, D - 1)*Y.cols(ib) - V.cols(0, D - 1)*Y.cols(ib)*arma::diagmat(arma::cx_vec(th(ib), arma::zeros<arma::vec>(ib.n_elem)));
                 Wn = arma::join_rows(Wn, Rb);
             }
         }
         if (D + (long long)Wn.n_cols > Dmax){
             // Thick restart: keep the kl lowest and kh highest Ritz vectors
             arma::uvec kk(keep);
-            for (long long a = 0; a < kl; a++) kk(a) = a;
-            for (long long a = 0; a < kh; a++) kk(kl + a) = D - kh + a;
-            V = V*Y.cols(kk);
-            AV = AV*Y.cols(kk);
+            for (long long a = 0; a < kl; a++){
+                kk(a) = a;
+            }
+            for (long long a = 0; a < kh; a++){
+                kk(kl + a) = D - kh + a;
+            }
+            const arma::cx_mat Yk = Y.cols(kk);
+            arma::cx_mat T = V.cols(0, D - 1)*Yk;
+            V.cols(0, keep - 1) = T;
+            T = AV.cols(0, D - 1)*Yk;
+            AV.cols(0, keep - 1) = T;
+            arma::cx_mat Pk = Yk.t()*P.submat(0, 0, D - 1, D - 1)*Yk;
+            P.submat(0, 0, keep - 1, keep - 1) = Pk;
+            D = keep;
         }
-        for (int pass = 0; pass < 2; pass++) Wn -= V*(V.t()*Wn);
-        arma::cx_mat Q;
+        for (int pass = 0; pass < 2; pass++){
+            Wn -= V.cols(0, D - 1)*(V.cols(0, D - 1).t()*Wn);
+        }
+        arma::cx_mat Q, Rq;
         arma::qr_econ(Q, Rq, Wn);
         arma::vec rd = arma::abs(Rq.diag());
         arma::uvec good = arma::find(rd > 1E-10*std::max(1E-300, rd.max()));
-        if (good.n_elem == 0 || (long long)V.n_cols + (long long)good.n_elem > n) break;
-        Q = Q.cols(good);
-        arma::cx_mat AQ = Q;
-        op(AQ);
-        report.applications += Q.n_cols;
-        V = arma::join_rows(V, Q);
-        AV = arma::join_rows(AV, AQ);
+        const long long g = good.n_elem;
+        if (g == 0 || D + g > Dmax) break;
+        V.cols(D, D + g - 1) = Q.cols(good);
+        AV.cols(D, D + g - 1) = V.cols(D, D + g - 1);
+        applyOp(D, g);
+        report.applications += g;
+        // New columns and rows of P = V^H A V; the old block is unchanged
+        P.submat(0, D, D + g - 1, D + g - 1) = V.cols(0, D + g - 1).t()*AV.cols(D, D + g - 1);
+        P.submat(D, 0, D + g - 1, D - 1) = V.cols(D, D + g - 1).t()*AV.cols(0, D - 1);
+        D += g;
     }
     return false;
 }

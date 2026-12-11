@@ -1,3 +1,4 @@
+#include <exception>
 #include <math.h>
 #include <cmath>
 #include <fstream>
@@ -1499,15 +1500,31 @@ void ExcitonTB::diagonalizeAuxiliaryMesh() {
     this->eigveckStack_.set_size(basisdim, basisdim, nk);
     this->eigvalkStack_.set_size(basisdim, nk);
     Progress diagonalization("Diagonalizing H0 at the " + std::to_string(nk) + " k points of the auxiliary screening mesh", nk);
-    for (arma::uword ik = 0; ik < nk; ++ik) {
-        arma::vec eigenvalues(basisdim);
-        arma::cx_mat eigenvectors(basisdim, basisdim);
-        arma::rowvec k = this->kpoints_aux_.row(ik);
-        solveScreeningBands(k, eigenvalues, eigenvectors);
-        eigenvectors = this->fixGlobalPhase(eigenvectors);
-        this->eigvalkStack_.col(ik) = eigenvalues;
-        this->eigveckStack_.slice(ik) = eigenvectors;
+    // Parallel over k points; an exception thrown inside the loop is rethrown after it
+    std::exception_ptr failure = nullptr;
+    #pragma omp parallel for schedule(dynamic)
+    for (arma::uword ik = 0; ik < nk; ik++) {
+        try {
+            arma::vec eigenvalues(basisdim);
+            arma::cx_mat eigenvectors(basisdim, basisdim);
+            arma::rowvec k = this->kpoints_aux_.row(ik);
+            solveScreeningBands(k, eigenvalues, eigenvectors);
+            eigenvectors = this->fixGlobalPhase(eigenvectors);
+            this->eigvalkStack_.col(ik) = eigenvalues;
+            this->eigveckStack_.slice(ik) = eigenvectors;
+        }
+        catch (...) {
+            #pragma omp critical(xatu_h0_failure)
+            {
+                if (!failure) {
+                    failure = std::current_exception();
+                }
+            }
+        }
         diagonalization.tick();
+    }
+    if (failure) {
+        std::rethrow_exception(failure);
     }
     diagonalization.finish();
     checkDecoupledWindow(this->eigvalkStack_);
@@ -1689,6 +1706,85 @@ arma::mat ExcitonTB::bondCells(double rc) const {
         bound = std::max(bound, (int)std::ceil(radius*arma::norm(system->reciprocalLattice.row(j))/(2*PI)));
     }
     return system_->truncateSupercell(2*bound + 2, radius);
+}
+
+/**
+ * Method to compute the motif Fourier transform at several k points at once.
+ * @details The potential V(R + t_i - t_j) does not depend on k, so it is tabulated once per cell and motif
+ * pair. The real and imaginary parts of the transform at all k points are then two matrix products,
+ * cos(k.R) V and sin(k.R) V. Equal to motifFTMatrix for each k point.
+ * @param kpts Matrix with the k points as rows.
+ * @param cells Matrix of unit cells over which the motif FT is computed.
+ * @param potential Pointer to potential function.
+ * @param taper Cosine taper over the outer half of the cutoff (see motifFourierTransform).
+ * @param out Cube to store the motif FT matrices, one slice per k point.
+ * @return void
+ */
+void ExcitonTB::motifFTStack(const arma::mat& kpts, const arma::mat& cells, potptr potential, bool taper, arma::cx_cube& out){
+
+    int natoms = system->natoms;
+    int nk = kpts.n_rows;
+    int ncells = cells.n_rows;
+    out.set_size(natoms, natoms, nk);
+
+    // Motif pairs (i <= j)
+    std::vector<std::pair<int, int>> pairs;
+    for(int i = 0; i < natoms; i++){
+        for(int j = i; j < natoms; j++){
+            pairs.push_back(std::make_pair(i, j));
+        }
+    }
+    int npairs = pairs.size();
+    double pairCutoff = arma::norm(system->bravaisLattice.row(0)) * cutoff_ + 1E-5;
+    double taperStart = 0.5*pairCutoff;
+    double norm = (double)totalCells;
+
+    // Blocks of pairs and k points, so that each table holds at most 2^24 elements
+    int blockSize = std::max(1, (1 << 24)/std::max(ncells, 1));
+
+    for(int p0 = 0; p0 < npairs; p0 += blockSize){
+        int np = std::min(blockSize, npairs - p0);
+
+        // Potential table, V(n, p) = V(R_n + t_i - t_j)
+        arma::mat V(ncells, np);
+        #pragma omp parallel for schedule(dynamic)
+        for(int p = 0; p < np; p++){
+            arma::rowvec firstAtom = system->motif.row(pairs[p0 + p].first).subvec(0, 2);
+            arma::rowvec secondAtom = system->motif.row(pairs[p0 + p].second).subvec(0, 2);
+            for(int n = 0; n < ncells; n++){
+                arma::rowvec dist = cells.row(n) + firstAtom - secondAtom;
+                double r = arma::norm(dist);
+                if(r > pairCutoff){
+                    V(n, p) = 0.0;
+                    continue;
+                }
+                double weight = 1.0;
+                if(taper && r > taperStart){
+                    weight = 0.5*(1. + std::cos(PI*(r - taperStart)/(pairCutoff - taperStart)));
+                }
+                V(n, p) = weight*(this->*potential)(dist);
+            }
+        }
+
+        for(int k0 = 0; k0 < nk; k0 += blockSize){
+            int nkb = std::min(blockSize, nk - k0);
+            arma::mat phase = kpts.rows(k0, k0 + nkb - 1)*cells.t();
+            arma::mat realPart = arma::cos(phase)*V;
+            arma::mat imagPart = arma::sin(phase)*V;
+
+            #pragma omp parallel for
+            for(int ik = 0; ik < nkb; ik++){
+                for(int p = 0; p < np; p++){
+                    int i = pairs[p0 + p].first;
+                    int j = pairs[p0 + p].second;
+                    std::complex<double> value(realPart(ik, p)/norm, imagPart(ik, p)/norm);
+                    out(i, j, k0 + ik) = value;
+                    // Same convention as motifFTMatrix, also for i = j
+                    out(j, i, k0 + ik) = std::conj(value);
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -2154,10 +2250,6 @@ void ExcitonTB::initializeResultsH0(){
     if(this->selfenergy){
         this->ftMotifQ3 = arma::cx_cube(natoms, natoms, system->meshBZ.n_rows);      
     }
-    arma::vec auxEigVal(basisdim);
-    arma::cx_mat auxEigvec(basisdim, basisdim);
-    arma::cx_mat h;
-    
     const int historySize = 4;
     std::vector<arma::cx_mat> prevEigvecs,  prevEigvecsQ;
     std::vector<arma::vec>    prevSpinZs,   prevSpinZsQ;
@@ -2167,7 +2259,14 @@ void ExcitonTB::initializeResultsH0(){
     std::complex<double> imag(0, 1);
 
     Progress diagonalization("Diagonalizing H0 at the " + std::to_string(nk) + " k points of the BSE mesh", nk);
+    // Parallel over k points, except with band tracking (each k point is compared with the previous ones).
+    // An exception thrown inside the loop is rethrown after it.
+    std::exception_ptr failure = nullptr;
+    #pragma omp parallel for schedule(dynamic) if(!bandTracking_)
     for (uint i = 0; i < nk; i++){
+      try {
+        arma::vec auxEigVal(basisdim);
+        arma::cx_mat auxEigvec(basisdim, basisdim);
         arma::rowvec k = system->kpoints.row(i);
         system->solveBands(k, auxEigVal, auxEigvec);
         applyScissor(auxEigVal);
@@ -2252,29 +2351,36 @@ void ExcitonTB::initializeResultsH0(){
             eigvalKQStack_.col(i) = eigvalKStack_.col(i);
         };
         diagonalization.tick();
+      }
+      catch (...) {
+        #pragma omp critical(xatu_h0_failure)
+        {
+            if (!failure) {
+                failure = std::current_exception();
+            }
+        }
+      }
     };
+    if (failure) {
+        std::rethrow_exception(failure);
+    }
     diagonalization.finish();
 
     if(this->mode == "realspace"){
-        Progress transform("Computing the lattice Fourier transform at the " + std::to_string(system->meshBZ.n_rows) + " k points", system->meshBZ.n_rows);
+        Progress transform("Computing the lattice Fourier transform at the " + std::to_string(system->meshBZ.n_rows) + " k points", 1);
 
         potptr directPotential = this->potential_ == "coulomb" ? &ExcitonTB::screenedCoulomb : selectPotential(this->potential_);
-        #pragma omp parallel for
-        for (unsigned int i = 0; i < system->meshBZ.n_rows; i++){
-            // BIGGEST BOTTLENECK OF THE CODE
-            initializeMotifFT(i, cells, directPotential);
-            transform.tick();
-            if(this->selfenergy){
-                if(arma::norm(Q) != 0){
-                    potptr selfenergyPotential = selectPotential(this->selfenergyPotential_);
-                    this->ftMotifQ3.slice(i) = motifFTMatrix(system->kpoints.row(i) - this->Q, cells, selfenergyPotential);
-                }
-                else {
-                    potptr selfenergyPotential = selectPotential(this->selfenergyPotential_);
-                    this->ftMotifQ3.slice(i) = this->ftMotifStack.slice(i);
-                };
-            }
+        // Motif FT at all k points at once
+        motifFTStack(system->meshBZ, cells, directPotential, false, this->ftMotifStack);
+        if(this->selfenergy && arma::norm(Q) != 0){
+            arma::mat kQ = system->kpoints.rows(0, system->meshBZ.n_rows - 1);
+            kQ.each_row() -= this->Q;
+            motifFTStack(kQ, cells, selectPotential(this->selfenergyPotential_), false, this->ftMotifQ3);
         }
+        if(this->selfenergy && arma::norm(Q) == 0){
+            this->ftMotifQ3 = this->ftMotifStack;
+        }
+        transform.tick();
         transform.finish();
         if(this->selfenergy){
             this->ftMotifHartree = hartreeMotifFT();
@@ -3961,6 +4067,32 @@ std::complex<double> ExcitonTB::selfenergyTerm(bool Qtoggle, uint64_t k_index, u
  * @param H Square matrix, upper triangle filled, lower triangle overwritten.
  * @return void
  */
+/**
+ * Routine to list the bands present in a set of rows of the BSE basis.
+ * @param rows Rows of the BSE basis.
+ * @param col Band index (column of the band stack) of each row of the basis.
+ * @return Sorted list of the bands, without repetitions.
+ */
+static std::vector<int> bandsOfRows(const std::vector<int>& rows, const std::vector<int>& col){
+    std::vector<int> bands;
+    for(unsigned int i = 0; i < rows.size(); i++){
+        bands.push_back(col[rows[i]]);
+    }
+    std::sort(bands.begin(), bands.end());
+    bands.erase(std::unique(bands.begin(), bands.end()), bands.end());
+    return bands;
+}
+
+/**
+ * Routine to find the position of a band in a sorted list of bands.
+ * @param bands Sorted list of bands.
+ * @param band Band to find.
+ * @return Position of the band in the list.
+ */
+static int bandPosition(const std::vector<int>& bands, int band){
+    return std::lower_bound(bands.begin(), bands.end(), band) - bands.begin();
+}
+
 static void hermitianCompleteUpperInPlace(arma::cx_mat& H){
     const arma::uword n = H.n_rows;
     const arma::uword bs = 64;
@@ -3994,6 +4126,156 @@ static void hermitianCompleteUpperInPlace(arma::cx_mat& H){
  * the complete or original basis.
  * @return void
  */
+/**
+ * Method to build the Tamm-Dancoff BSE matrix in real space, k pair by k pair.
+ * @details For a pair of k points the direct term of all the band pairs is D = Zc^T M(k' - k) Zv, where Zc and Zv
+ * are the densities conj(c_k+Q) c_k'+Q and conj(v_k') v_k summed over the orbitals of each atom. The exchange
+ * term is X = A^T M(-Q) conj(A), with A the density conj(c_k+Q) v_k of each basis element. Only the upper
+ * triangle of the matrix (diagonal included) is written, as in BShamiltonian. Used without self-energy.
+ * @param basis Matrix with the BSE basis elements {v, c, k} as rows.
+ * @param K Matrix to store the BSE Hamiltonian.
+ * @return void
+ */
+void ExcitonTB::realSpaceKernelTDA(const arma::imat& basis, arma::cx_mat& K){
+
+    int N = basis.n_rows;
+    int natoms = system->natoms;
+    int norb = system->basisdim;
+    int nk = system->nk;
+
+    // Sum over the orbitals of each atom
+    arma::mat atomSum(natoms, norb, arma::fill::zeros);
+    int alpha = 0;
+    for(int a = 0; a < natoms; a++){
+        for(int o = 0; o < system->orbitals(system->motif(a, 3)); o++){
+            atomSum(a, alpha) = 1.0;
+            alpha++;
+        }
+    }
+    // With one orbital per site (Wannier90 input) the sum over orbitals is the identity
+    bool onePerSite = (natoms == norb);
+
+    std::vector<int> vcol(N), ccol(N);
+    std::vector<std::vector<int>> rowsOfK(nk);
+    for(int i = 0; i < N; i++){
+        vcol[i] = bandToIndex[basis(i, 0)];
+        ccol[i] = bandToIndex[basis(i, 1)];
+        rowsOfK[basis(i, 2)].push_back(i);
+    }
+
+    // Coefficients of every band at each k point, in the gauge used by BShamiltonian
+    std::vector<arma::cx_mat> coefK(nk), coefKQ(nk);
+    #pragma omp parallel for schedule(dynamic)
+    for(int kk = 0; kk < nk; kk++){
+        if(rowsOfK[kk].empty()){
+            continue;
+        }
+        if(gauge == "atomic"){
+            coefK[kk].set_size(norb, eigvecKStack.n_cols);
+            coefKQ[kk].set_size(norb, eigvecKQStack.n_cols);
+            for(unsigned int b = 0; b < eigvecKStack.n_cols; b++){
+                coefK[kk].col(b) = system_->latticeToAtomicGauge(eigvecKStack.slice(kk).col(b), system->kpoints.row(kk));
+            }
+            for(unsigned int b = 0; b < eigvecKQStack.n_cols; b++){
+                coefKQ[kk].col(b) = system_->latticeToAtomicGauge(eigvecKQStack.slice(kk).col(b), system->kpoints.row(kk));
+            }
+        }
+        else{
+            coefK[kk] = eigvecKStack.slice(kk);
+            coefKQ[kk] = eigvecKQStack.slice(kk);
+        }
+    }
+
+    // Exchange densities A and the product M(-Q) conj(A), computed once
+    arma::cx_mat A, MA;
+    if(this->exchange){
+        A.set_size(natoms, N);
+        #pragma omp parallel for
+        for(int i = 0; i < N; i++){
+            int kk = basis(i, 2);
+            A.col(i) = atomSum*(arma::conj(coefKQ[kk].col(ccol[i])) % coefK[kk].col(vcol[i]));
+        }
+        MA = this->ftMotifQ*arma::conj(A);
+    }
+
+    // k pairs with some element i <= j
+    std::vector<std::pair<int, int>> pairs;
+    for(int ka = 0; ka < nk; ka++){
+        for(int kb = 0; kb < nk; kb++){
+            if(!rowsOfK[ka].empty() && !rowsOfK[kb].empty() && rowsOfK[ka].front() <= rowsOfK[kb].back()){
+                pairs.push_back(std::make_pair(ka, kb));
+            }
+        }
+    }
+
+    #pragma omp parallel for schedule(dynamic)
+    for(uint64_t p = 0; p < pairs.size(); p++){
+        int ka = pairs[p].first;
+        int kb = pairs[p].second;
+        const std::vector<int>& rowsA = rowsOfK[ka];
+        const std::vector<int>& rowsB = rowsOfK[kb];
+        int kdiff = system_->findEquivalentPointBZ(system->kpoints.row(kb) - system->kpoints.row(ka), ncell);
+        const arma::cx_mat M(const_cast<std::complex<double>*>(ftMotifStack.slice_memptr(kdiff)), natoms, natoms, false, true);
+
+        // Bands present at each k point
+        std::vector<int> cA = bandsOfRows(rowsA, ccol);
+        std::vector<int> cB = bandsOfRows(rowsB, ccol);
+        std::vector<int> vA = bandsOfRows(rowsA, vcol);
+        std::vector<int> vB = bandsOfRows(rowsB, vcol);
+
+        // Conduction densities conj(c_a(k)) c_b(k'), column a*|cB| + b
+        arma::cx_mat P(norb, cA.size()*cB.size());
+        for(unsigned int a = 0; a < cA.size(); a++){
+            for(unsigned int b = 0; b < cB.size(); b++){
+                P.col(a*cB.size() + b) = arma::conj(coefKQ[ka].col(cA[a])) % coefKQ[kb].col(cB[b]);
+            }
+        }
+        arma::cx_mat Zc = onePerSite ? P : arma::cx_mat(atomSum*P);
+
+        // Valence densities conj(v_b(k')) v_a(k), column a*|vB| + b
+        P.set_size(norb, vA.size()*vB.size());
+        for(unsigned int a = 0; a < vA.size(); a++){
+            for(unsigned int b = 0; b < vB.size(); b++){
+                P.col(a*vB.size() + b) = arma::conj(coefK[kb].col(vB[b])) % coefK[ka].col(vA[a]);
+            }
+        }
+        arma::cx_mat Zv = onePerSite ? P : arma::cx_mat(atomSum*P);
+
+        arma::cx_mat D = Zc.st()*M*Zv;
+
+        arma::cx_mat X;
+        if(this->exchange){
+            arma::uvec ia(rowsA.size()), jb(rowsB.size());
+            for(unsigned int r = 0; r < rowsA.size(); r++){
+                ia(r) = rowsA[r];
+            }
+            for(unsigned int r = 0; r < rowsB.size(); r++){
+                jb(r) = rowsB[r];
+            }
+            X = A.cols(ia).st()*MA.cols(jb);
+        }
+
+        for(unsigned int r = 0; r < rowsA.size(); r++){
+            int i = rowsA[r];
+            for(unsigned int s = 0; s < rowsB.size(); s++){
+                int j = rowsB[s];
+                if(i > j){
+                    continue;
+                }
+                std::complex<double> Dij = D(bandPosition(cA, ccol[i])*cB.size() + bandPosition(cB, ccol[j]),
+                                             bandPosition(vA, vcol[i])*vB.size() + bandPosition(vB, vcol[j]));
+                std::complex<double> Xij = this->exchange ? X(r, s) : std::complex<double>(0.0);
+                if(i == j){
+                    K(i, j) = (eigvalKQStack.col(ka)(ccol[i]) - eigvalKStack.col(ka)(vcol[i]))/2. - (Dij - Xij)/2.;
+                }
+                else{
+                    K(i, j) = - (Dij - Xij);
+                }
+            }
+        }
+    }
+}
+
 void ExcitonTB::BShamiltonian(const arma::imat& basis){
 
     arma::imat basisStates = this->basisStates;
@@ -4112,6 +4394,17 @@ void ExcitonTB::BShamiltonian(const arma::imat& basis){
     // Exchange transform at +Q, needed by the Y-Y block at finite Q (ftMotifQ is the transform at -Q)
     arma::cx_mat ftMotifPlusQ = (fullBSE && finiteQ && this->exchange) ? arma::cx_mat(arma::conj(this->ftMotifQ)) : arma::cx_mat();
     const uint64_t N = basisDimBSE;
+
+    // Tamm-Dancoff in real space without self-energy: built k pair by k pair
+    if(!fullBSE && mode == "realspace" && !this->selfenergy){
+        Progress assembly("Initializing Bethe-Salpeter matrix (dimension " + std::to_string(basisDimBSE) + ")", 1);
+        realSpaceKernelTDA(basisStates, HBS_);
+        hermitianCompleteUpperInPlace(HBS_);
+        this->assembledBasis_ = basisStates;
+        assembly.tick();
+        assembly.finish();
+        return;
+    }
 
     // q2d_atomic: the direct term, minus the crpa exchange, is built here k pair by k pair and read in the loop below.
     const bool atomicKernel = this->mode == "reciprocalspace" && this->potential_ == "rpa" && this->screeningMode_ == "q2d_atomic";
@@ -4486,6 +4779,8 @@ void ExcitonTB::writeBandSelfEnergy(FILE* file){
  * Exact zero modes (pivoted case) are reported as resonant with energy ~0 and unit Euclidean norm (their
  * symplectic norm vanishes). Methods: 'diag' (all eigenvalues of S), 'zheevr' (nstates on each side of the
  * middle of the spectrum of S); 'davidson' is redirected to 'zheevr' (the wanted eigenvalues of S are interior).
+ * At Q = 0 without zero modes the dense solver computes only the resonant side and the antiresonant states are
+ * their exact mirrors (Y^*, X^*), -w.
  * 'zheevr' with a plain Cholesky factor and nstates small against the dimension uses the block Krylov solver on
  * S^-1 = L^-1 s3 L^-H (two triangular solves per block, no S, no tridiagonal reduction); otherwise, or with
  * 'zheevr_lapack', the dense LAPACK solver on S (zhetrd + MRRR for the wanted index range, see
@@ -4536,11 +4831,6 @@ void ExcitonTB::diagonalizeCasida(std::string method, int nstates, arma::vec& ei
         }
         int64_t nNegS = N - gm - g0;    // ascending spectrum of S: [0, nNegS) negative, [nNegS, first) zeros
         int64_t first = N - gm;         // first positive eigenvalue of S
-        if (method == "diag" && r > ZHEEVD_MAX_DIM){
-            std::cout << "Reduced BSE dimension " << r << " exceeds the 32-bit LAPACK workspace limit of 'diag' (zheevd, max "
-                      << ZHEEVD_MAX_DIM << "). Switching to Zheevr." << std::endl;
-            method = "zheevr";
-        }
         // Scale of S, for the zero-mode tolerance: max_j (L^H L)_jj
         double scaleS = 1.0;
         for (arma::uword col = 0; col < choleskyL_.n_cols; col++){
@@ -4585,23 +4875,21 @@ void ExcitonTB::diagonalizeCasida(std::string method, int nstates, arma::vec& ei
                 U.reset();
             }
         }
-        if (!solved && method == "diag"){
+        if (!solved && (method == "diag" || method == "zheevr")){
+            // 'diag': every eigenpair; 'zheevr': nstates on each side of zero. At Q = 0 without zero modes
+            // K = [[A,B],[B^*,A^*]], so the antiresonant solutions are exactly the mirrors (Y^*, X^*) of the resonant
+            // ones: only the positive side of S is computed and the mirrors are built below (half the eigenvectors).
+            const bool mirror = arma::norm(this->Q) <= 1E-12 && gp + gm + g0 == 0;
             formCasidaS();
-            std::cout << "Estimated memory requirement for BSE diagonalization: "
-                      << 3.0*16.0*(double)r*(double)r/(1ULL << 30) << " GB" << std::endl;
-            std::cout << "Solving BSE with exact diagonalization of the reduced Hermitian problem (dimension "
-                      << r << ")... " << std::flush;
-            arma::eig_sym(lam, U, HBS_);
-        }
-        else if (!solved && method == "zheevr"){
-            formCasidaS();
-            int64_t m = (nstates > 0) ? nstates : N;
-            int il = (int)std::max<int64_t>(1, nNegS - m + 1);
+            int64_t m = (method == "diag" || nstates <= 0) ? N : std::min<int64_t>(nstates, N);
+            int il = mirror ? (int)(first + 1) : (int)std::max<int64_t>(1, nNegS - m + 1);
             int iu = (int)std::min<int64_t>(r, first + m);
+            // Factor L (2N x r), S (r x r, then the Householder vectors) and the eigenvectors
             std::cout << "Estimated memory requirement for BSE diagonalization: "
-                      << (16.0*(double)r*(double)r + 16.0*(double)r*(iu - il + 1 + 66.0))/(1ULL << 30) << " GB" << std::endl;
-            std::cout << "Solving BSE with partial diagonalization (zhetrd + MRRR) of the reduced Hermitian problem "
-                      << "(dimension " << r << ", eigenvalues " << il << ".." << iu << ")... " << std::flush;
+                      << 16.0*(double)r*(2.0*(double)N + (double)r + (double)(iu - il + 1))/(1ULL << 30) << " GB" << std::endl;
+            std::cout << "Solving BSE with " << (method == "diag" ? "exact" : "partial") << " diagonalization (zhetrd + MRRR) "
+                      << "of the reduced Hermitian problem (dimension " << r << ", eigenvalues " << il << ".." << iu
+                      << (mirror ? ", antiresonant states by symmetry" : "") << ")... " << std::flush;
             diagonalize_partial_range(lam, U, HBS_, il, iu);
             i0 = il - 1;
         }
@@ -4765,81 +5053,56 @@ ResultTB* ExcitonTB::diagonalizeRaw(std::string method, int nstates){
 #endif
 
     const auto start = std::chrono::steady_clock::now();
-    std::cout << "Solving BSE with ";
     arma::vec eigval;
     arma::cx_mat eigvec;
 
     if (!this->tammdancoff_){
         diagonalizeCasida(method, nstates, eigval, eigvec);
         HBS_.reset();
-        std::cout << "Done" << std::endl;
+        std::printf("Done in %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        std::fflush(stdout);
         return new ResultTB(this, eigval, eigvec);
     }
 
     uint64_t basisDimBSE = this->basisStates.n_rows;
+    // The z-plane decomposition needs HBS after the diagonalization: keep it unchanged
+    const bool keepHBS = atomicZDecompositionRequested();
+    // 'diag' (every eigenpair) takes the dense route of 'zheevr': tridiagonal reduction + MRRR + back-transformation,
+    // O(N) workspace and the eigenvectors as the only other N x N matrix. zheevd (Armadillo's eig_sym) needs three
+    // more N x N matrices and was ~5x slower (N = 8100: 217 s against 41 s).
+    const bool allStates = (method == "diag");
+    int64_t nwanted = allStates ? (int64_t)basisDimBSE : std::min<int64_t>(nstates, basisDimBSE);
+    if (nwanted <= 0) nwanted = basisDimBSE;
+    const bool useKrylov = (method == "zheevr") && allowKrylov_ && !keepHBS && krylov_applicable((long long)basisDimBSE, nwanted);
+    const double gb = 1.0/(1ULL << 30), dimBSE = (double)basisDimBSE;
     double estimated_gb = 0.0;
-    if(method == "zheevr"){
-        estimated_gb = (
-            16.0 * (double)basisDimBSE * basisDimBSE             // input matrix (destroyed in-place)
-            + 16.0 * (double)basisDimBSE * 66.0         // LWORK: realistic for RANGE='I'
-            + 8.0  * (double)basisDimBSE * 24.0         // LRWORK
-            + 16.0 * (double)basisDimBSE * nstates      // eigenvector output
-        ) / (1ULL << 30);
+    if (useKrylov){
+        // H factorized in place + the Krylov basis and its image (basis size: wanted + 7 blocks)
+        double dmax = std::min<double>(dimBSE, (double)nwanted + 7.0*krylov_block_size(basisDimBSE));
+        estimated_gb = (16.0*dimBSE*dimBSE + 2.0*16.0*dimBSE*dmax + 16.0*dimBSE*nwanted)*gb;
     }
-    else if(method == "diag"){
-        estimated_gb = (3.0 * (double)basisDimBSE * basisDimBSE * 8.0) / (1ULL << 30); // TDA, eig_sym
+    else if (method == "diag" || method == "zheevr"){
+        // H (holds the Householder vectors) + eigenvectors (+ a copy of H for the z-plane decomposition)
+        estimated_gb = (16.0*dimBSE*dimBSE*(keepHBS ? 2.0 : 1.0) + 16.0*dimBSE*(double)nwanted)*gb;
     }
-    else if(method == "davidson"){
+    else if (method == "davidson"){
         int max_sub = std::max(10 * nstates, 50);
-        estimated_gb = (
-            3.0 * (double)basisDimBSE * max_sub * 16.0   // V, AV, ritz
-        ) / (1ULL << 30);
+        estimated_gb = 3.0*dimBSE*max_sub*16.0*gb;   // V, AV, ritz
     }
-    
-    std::cout << "Estimated memory requirement for BSE diagonalization: " << estimated_gb << " GB"<< std::endl;
-    
-    // 'diag' = Armadillo eig_sym = LAPACK zheevd. With a 32-bit (LP64) LAPACK its real workspace 1 + 5N + 2N^2
-    // overflows the integer above N = 32766 (ZHEEVD_MAX_DIM, lapack_int.hpp); zheevr needs only O(N) workspace.
-    // Built with ILP64=1 against a 64-bit-integer LAPACK there is no limit.
-    if (method == "diag" && basisDimBSE > ZHEEVD_MAX_DIM){
-        std::cout << "BSE dimension " << basisDimBSE 
-        << " exceeds the 32-bit LAPACK workspace limit of 'diag' (zheevd, max " << ZHEEVD_MAX_DIM << ")."
-        << " Switching to Zheevr." << std::endl;
-        method = "zheevr";
+    if (estimated_gb > 0){
+        std::cout << "Estimated memory requirement for BSE diagonalization: " << estimated_gb << " GB" << std::endl;
     }
-    
+
     std::cout << "Solving BSE with ";
-    if (method == "diag"){
-        // eig_sym (zheevd) sizes its real workspace as 1 + 5N + 2N^2 in the LAPACK integers
-        const arma::uword dim = HBS.n_rows;
-        if (2*dim*dim + 5*dim + 1 > (arma::uword)std::numeric_limits<arma::blas_int>::max()){
-            throw std::invalid_argument("BSE dimension " + std::to_string(HBS.n_rows)
-                                        + " is too large for method 'diag'. Use 'zheevr' with the number of states needed.");
-        }
-        std::cout << "exact diagonalization... " << std::flush;
-        try {
-            arma::eig_sym(eigval, eigvec, HBS);
-        } catch (const std::exception& e) {
-            std::cerr << "Diagonalization failed: " << e.what() << std::endl;
-            std::cerr << "BSE matrix stats:" << std::endl;
-            std::cerr << "  size: " << HBS.n_rows << " x " << HBS.n_cols << std::endl;
-            std::cerr << "  memory needed: " << estimated_gb << " GB " << std::endl;
-            std::cerr << "  is_hermitian check: " << arma::approx_equal(HBS, HBS.t(), "absdiff", 1e-10) << std::endl;
-            std::cerr << "  norm: " << arma::norm(HBS, "fro") << std::endl;
-            std::cerr << "  has_nan: " << HBS.has_nan() << std::endl;
-            std::cerr << "  has_inf: " << HBS.has_inf() << std::endl;
-            throw;
-        }
-    }
-    else if (method == "zheevr"){
+    if (method == "diag" || method == "zheevr"){
         bool solved = false;
-        if (allowKrylov_ && krylov_applicable((long long)basisDimBSE, nstates)){
+        if (useKrylov){
             // Lowest states = largest eigenvalues of H^-1 = L^-H L^-1. The factorization is in place on the lower
             // triangle; the upper triangle (read by zheevr) and the saved diagonal keep H for the fallback.
             arma::cx_vec hdiag = HBS_.diag();
             long long info = cholesky_lower_inplace(HBS_);
             if (info == 0){
-                std::cout << "block Krylov iteration on H^-1 (Cholesky factor, " << nstates << " states)... " << std::flush;
+                std::cout << "block Krylov iteration on H^-1 (Cholesky factor, " << nwanted << " states)... " << std::flush;
                 const arma::cx_mat& Lc = HBS_;
                 auto op = [&Lc](arma::cx_mat& X){
                     solve_lower(Lc, X, false);
@@ -4847,7 +5110,7 @@ ResultTB* ExcitonTB::diagonalizeRaw(std::string method, int nstates){
                 };
                 arma::vec mu;
                 KrylovReport rep;
-                if (block_krylov_extremal(op, basisDimBSE, 0, nstates, mu, eigvec, 1E-9, rep)){
+                if (block_krylov_extremal(op, basisDimBSE, 0, nwanted, mu, eigvec, 1E-9, rep)){
                     arma::vec ev = 1.0/mu;
                     arma::uvec o = arma::sort_index(ev);
                     eigval = ev(o);
@@ -4871,9 +5134,9 @@ ResultTB* ExcitonTB::diagonalizeRaw(std::string method, int nstates){
             }
         }
         if (!solved){
-            std::cout << "partial diagonalization (zhetrd + MRRR)... " << std::flush;
-            arma::cx_mat HBS_mutable = std::move(HBS_);
-            diagonalize_partial(eigval, eigvec, HBS_mutable, nstates);
+            std::cout << (allStates ? "exact diagonalization" : "partial diagonalization") << " (zhetrd + MRRR)... " << std::flush;
+            arma::cx_mat HBS_mutable = keepHBS ? arma::cx_mat(HBS_) : std::move(HBS_);
+            diagonalize_partial(eigval, eigvec, HBS_mutable, (int)nwanted);
         }
     }
     else if (method == "davidson"){
