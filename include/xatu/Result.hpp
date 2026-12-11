@@ -2,6 +2,8 @@
 #define RESULT_HPP
 
 #pragma once
+#define ARMA_MAX_ELEM 0x200000000ULL
+#define ARMA_64BIT_WORD
 #include <armadillo>
 #include "xatu/Exciton.hpp"
 
@@ -43,11 +45,12 @@ class Result {
         virtual arma::cx_vec spinX(const arma::cx_vec&) = 0;
         virtual double realSpaceWavefunction(const arma::cx_vec&, int, int,
                                      const arma::rowvec&, const arma::rowvec&) = 0;
+        virtual arma::vec realSpaceDensity(const arma::cx_vec&, int, const arma::mat&, const arma::rowvec&) = 0;
 
         // Output and plotting
-        void writeReciprocalAmplitude(const arma::cx_vec&, FILE*);
+        // void writeReciprocalAmplitude(const arma::cx_vec&, FILE*);
         void writeReciprocalAmplitude(int, FILE*);
-        void writeExtendedReciprocalAmplitude(const arma::cx_vec&, FILE*);
+        // void writeExtendedReciprocalAmplitude(const arma::cx_vec&, FILE*);
         void writeExtendedReciprocalAmplitude(int, FILE*);
         void writePhase(const arma::cx_vec&, FILE*);
         void writePhase(int, FILE*);
@@ -57,8 +60,21 @@ class Result {
         void writeStates(FILE*, int n = 0);
         void writeSpin(int, FILE*);
         void writeRealspaceAmplitude(int, int, const arma::rowvec&, FILE*, int);
-        virtual void writeRealspaceAmplitude(const arma::cx_vec&, int, const arma::rowvec&, FILE*, int) = 0;
+        // virtual void writeRealspaceAmplitude(const arma::cx_vec&, int, const arma::rowvec&, FILE*, int) = 0;
         virtual void writeAbsorptionSpectrum() = 0;
+        void writeSelfEnergy(FILE*);
+        
+        int resonantOffset() const;
+        void splitXY(int, arma::cx_vec&, arma::cx_vec&) const;
+        
+        void writeReciprocalAmplitude(const arma::cx_vec&, const arma::cx_vec&, FILE*);
+        void writeReciprocalAmplitude(const arma::cx_vec&, FILE*); // TDA-compat wrapper
+        
+        void writeExtendedReciprocalAmplitude(const arma::cx_vec&, const arma::cx_vec&, FILE*);
+        void writeExtendedReciprocalAmplitude(const arma::cx_vec&, FILE*); // TDA-compat wrapper
+        
+        virtual void writeRealspaceAmplitude(const arma::cx_vec&, const arma::cx_vec&, int, const arma::rowvec&, FILE*, int);
+        virtual void writeRealspaceAmplitude(const arma::cx_vec&, int, const arma::rowvec&, FILE*, int); // TDA-compat wrapper
 
     protected:
         int findExcitonPeak(int);

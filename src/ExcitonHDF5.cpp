@@ -247,7 +247,7 @@ std::string timestamp(){
  *   /realspace         sites where the real-space w.f. is evaluated (with -r)
  *   /summary           energies, degeneracy groups [, spin] of all written states
  *   /excitons/<NNNN>   one group per state, 1-based and ordered by energy: eigval [, state,
- *                      kwf, rswf, spin]
+ *                      state_antiresonant, kwf, rswf, spin]
  *   /photoluminescence with -x: P, rates, populations, line intensities and spectrum of all
  *                      computed states, see PLResult
  * @param exciton Exciton object after diagonalization.
@@ -264,10 +264,11 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
     const auto& system = results.system;
     const auto& info = config.excitonInfo;
 
-    int navail = (int)results.eigval.n_elem;
+    int offset = results.resonantOffset();
+    int navail = (int)results.eigval.n_elem - offset;
     int nwrite = (options.nstates == 0) ? navail : std::min(options.nstates, navail);
     if (nwrite <= 0){
-        throw std::invalid_argument("writeExcitonHDF5: no exciton states to write");
+        throw std::invalid_argument("writeExcitonHDF5: no resonant states to write");
     }
     if (options.writeSpin && system->basisdim % 2 != 0){
         throw std::invalid_argument("writeExcitonHDF5: spin requested but the system basis does not include spin");
@@ -280,6 +281,7 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
     uint64_t dim = exciton.excitonbasisdim;
     uint64_t nk = system->nk;
     int npairs = exciton.valenceBands.n_elem * exciton.conductionBands.n_elem;
+    bool hasY = !exciton.TDA && results.eigvec.n_rows == 2*dim;
 
     Archive archive(options.filename, options.compression);
     hid_t root = archive.file;
@@ -313,9 +315,14 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
         attribute(archive, root, "ry", exciton.ry);
         attribute(archive, root, "rz", exciton.rz);
     }
+    attribute(archive, root, "hubbard_U", toDoubles(info.hubbardU));
     attribute(archive, root, "exchange", info.exchange);
     if (info.exchange){
         attribute(archive, root, "exchange_potential", info.exchangePotential);
+    }
+    attribute(archive, root, "selfenergy", info.selfenergy);
+    if (info.selfenergy){
+        attribute(archive, root, "selfenergy_potential", info.selfenergyPotential);
     }
     attribute(archive, root, "mode", exciton.mode);
     if (exciton.mode == "reciprocalspace"){
@@ -325,9 +332,14 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
     attribute(archive, root, "cutoff", exciton.cutoff);
     attribute(archive, root, "regularization", exciton.regularization);
     attribute(archive, root, "scissor", exciton.scissor);
-    attribute(archive, root, "tamm_dancoff", true);
+    attribute(archive, root, "tamm_dancoff", exciton.TDA);
+    attribute(archive, root, "band_tracking", exciton.bandTracking);
+    if (exciton.bandTracking){
+        attribute(archive, root, "band_tracking_threshold", exciton.bandTrackingThreshold);
+    }
 
     attribute(archive, root, "diagonalization_method", options.method);
+    attribute(archive, root, "energy_cutoff", options.energyCutoff);
     attribute(archive, root, "exciton_basis_dim", (int64_t)dim);
     attribute(archive, root, "n_excitons_computed", navail);
     attribute(archive, root, "n_excitons", nwrite);
@@ -413,7 +425,7 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
     }
 
     // --------------------------------- Excitons ---------------------------------
-    arma::vec energies = results.eigval.subvec(0, nwrite - 1);
+    arma::vec energies = results.eigval.subvec(offset, offset + nwrite - 1);
 
     // Same chained criterion as the printed table: |E_i - E_{i-1}| < 10^-precision.
     std::vector<int64_t> degeneracyGroup(nwrite);
@@ -431,7 +443,7 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
     writeVector(archive, summary, "degeneracy_group", degeneracyGroup);
 
     H5Id excitons = createGroup(root, "excitons");
-    attribute(archive, excitons, "description", "one group per state, named by its 1-based position "
+    attribute(archive, excitons, "description", "one group per resonant state, named by its 1-based position "
               "in ascending energy (zero padded)");
 
     arma::mat spinTable;
@@ -448,19 +460,23 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
         attribute(archive, state, "degeneracy_group", degeneracyGroup[i]);
         writeScalar(archive, state, "eigval", energies(i));
 
-        const int col = i;
-        const arma::cx_vec X = results.eigvec.col(col);
+        int col = offset + i;
+        arma::cx_vec X, Y;
+        results.splitXY(col, X, Y);
 
         if (options.writeStates){
             writeVector(archive, state, "state", X);
+            if (hasY){
+                writeVector(archive, state, "state_antiresonant", Y);
+            }
         }
 
         if (options.writeKWF){
-            // Probability per k point, sum_{v,c} |X_vck|^2; sums to 1 over the mesh.
+            // Probability per k point, sum_{v,c} |X_vck|^2 - |Y_vck|^2; sums to 1 over the mesh.
             arma::vec kwf(nk, arma::fill::zeros);
             for (uint64_t k = 0; k < nk; k++){
                 for (int p = 0; p < npairs; p++){
-                    kwf(k) += std::norm(X(npairs*k + p));
+                    kwf(k) += std::norm(X(npairs*k + p)) - std::norm(Y(npairs*k + p));
                 }
             }
             writeVector(archive, state, "kwf", kwf);
@@ -468,14 +484,9 @@ void writeExcitonHDF5(ExcitonTB& exciton, ResultTB& results, const ExcitonConfig
 
         if (options.writeRSWF){
             std::cout << "Writing real-space w.f. of state " << i + 1 << " out of " << nwrite << std::endl;
-            int natoms = system->natoms;
-            arma::vec rswf(cells.n_rows*natoms);
-            #pragma omp parallel for
-            for (arma::uword c = 0; c < cells.n_rows; c++){
-                arma::rowvec cell = cells.row(c);
-                for (int atom = 0; atom < natoms; atom++){
-                    rswf(atom + c*natoms) = results.realSpaceWavefunction(X, atom, options.holeIndex, cell, holeCell);
-                }
+            arma::vec rswf = results.realSpaceDensity(X, options.holeIndex, cells, holeCell);
+            if (hasY){
+                rswf -= results.realSpaceDensity(Y, options.holeIndex, cells, holeCell);
             }
             writeVector(archive, state, "rswf", rswf);
         }

@@ -1,4 +1,6 @@
 #pragma once
+#define ARMA_MAX_ELEM 0x200000000ULL
+#define ARMA_64BIT_WORD
 #include <armadillo>
 #include <atomic>
 #include <chrono>
@@ -17,7 +19,7 @@ namespace xatu {
 void writeVectorToFile(arma::vec, FILE*);
 void writeVectorToFile(arma::rowvec, FILE*);
 void writeVectorsToFile(const arma::mat&, FILE*, std::string mode = "row");
-std::vector<std::vector<double>>  detectDegeneracies(const arma::vec&, int, int);
+std::vector<std::vector<double>>  detectDegeneracies(const arma::vec&, int, int, int);
 void printHeader();
 
 /* Input */
@@ -91,25 +93,26 @@ class Progress {
 **/
 template<typename T>
 void printEnergies(const std::unique_ptr<T>& results, int n = 8, int precision = 6){
-
-    // Print header
+    
+    int offset = results->resonantOffset();
+    int navail = (int)results->eigval.n_elem - offset;
+    int newn   = (n == 0) ? navail : std::min(n, navail);
+    
+    arma::vec resonant_eigval = results->eigval.subvec(offset, offset + newn - 1);
+    std::vector<std::vector<double>> pairs = detectDegeneracies(resonant_eigval, newn, precision, 0);
+    
     printf("+---------------+-----------------------------+-----------------------------+\n");
     printf("|       N       |          Eigval (eV)        |          Degeneracy         |\n");
     printf("+---------------+-----------------------------+-----------------------------+\n");
-
-    std::vector<std::vector<double>> pairs = detectDegeneracies(results->eigval, n, precision);
+    
     int it = 1;
-
-    for(auto pair : pairs){
-        double energy  = pair[0];
-        int degeneracy = (int)pair[1];
-
-        printf("|%15d|%29.*lf|%29d|\n", it, precision, energy, degeneracy);
+    for(const auto& pair : pairs){
+        printf("|%15d|%29.*lf|%29d|\n", it, precision, pair[0], (int)pair[1]);
         printf("+---------------+-----------------------------+-----------------------------+\n");
-
         it++;
     }
 }
+
 
 /* Routines for tests */
 template<typename T>

@@ -103,20 +103,19 @@ void System::solveBands(std::string kpointsfile) const {
 	arma::cx_mat eigvec;
 	std::string outputfilename = kpointsfile + ".bands";
 	FILE* bandfile = fopen(outputfilename.c_str(), "w");
-	try{
+	try {
 		inputfile.open(kpointsfile.c_str());
-		while(std::getline(inputfile, line)){
+		while (std::getline(inputfile, line)) {
 			std::istringstream iss(line);
 			iss >> kx >> ky >> kz;
 			arma::rowvec kpoint{kx, ky, kz};
 			solveBands(kpoint, eigval, eigvec);
-			for (int i = 0; i < eigval.n_elem; i++){
+			for (int i = 0; i < (int)eigval.n_elem; i++)
 				fprintf(bandfile, "%12.6f\t", eigval(i));
-			}
 			fprintf(bandfile, "\n");
 		}
 	}
-	catch(const std::exception& e){
+	catch (const std::exception& e) {
 		std::cerr << e.what() << std::endl;
 	}
 	fclose(bandfile);
@@ -136,7 +135,7 @@ void System::addZeeman(double amplitude){
 	arma::cx_mat zeeman_matrix = arma::diagmat<arma::cx_mat>(arma::kron(arma::ones<arma::cx_vec>(basisdim/2), zeeman_values));
 
 	// Identify hamiltonian slice for R=0
-	int idx;
+	int idx = 0;
 	for (unsigned int i = 0; i < unitCellList.n_rows; i++){
 		if (arma::norm(unitCellList.row(i)) < 1E-5){
 			arma::cout << unitCellList.row(i) << arma::endl;

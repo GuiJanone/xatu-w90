@@ -122,8 +122,52 @@ void SystemTB::solveBands(arma::rowvec& k, arma::vec& eigval, arma::cx_mat& eigv
 		}
 		orthogonalize_hamiltonian(k, h);	
 	}
-
+	// Enforce Hermiticity to suppress numerical noise
+	h = (h + h.t()) / 2.0;
+	
 	arma::eig_sym(eigval, eigvec, h);
+	fixDegenerateBasis(eigval, eigvec);
+}
+
+/**
+ * Deterministic basis inside degenerate groups of eigenstates of H(k): inside every group of degenerate eigenvalues (|dE| < 1e-7 eV,
+ * chained) the eigensolver returns an arbitrary basis -- for a collinear model (e.g. a PT-symmetric antiferromagnet)
+ * an arbitrary mixture of spin-up and spin-down states, and an arbitrary one inside a same-spin degenerate block
+ * (zone-folding degeneracies of a supercell). Diagonalise O = Sz + 1e-3 T inside the group, ascending: Sz (basis
+ * order {|1,up>, |1,down>, ...}, as expectedSpinZValue) makes every band spin pure; T is a fixed generic real
+ * symmetric matrix, T_ij = frac(g (i+1)(j+1)), g = (sqrt(5) - 1)/2, set to zero between orbitals of opposite spin,
+ * so it does not mix spins and fixes the basis inside a same-spin block (a diagonal T cannot: degenerate states
+ * related by a symmetry can have identical orbital weights). Energies are unchanged; the bands, and the exciton
+ * coefficients built on them, become reproducible from the model alone.
+ * @param eigval Eigenvalues, ascending (unchanged).
+ * @param eigvec Eigenvectors, rotated in place inside each degenerate group.
+*/
+void SystemTB::fixDegenerateBasis(const arma::vec& eigval, arma::cx_mat& eigvec) const {
+	const double g = 0.5*(std::sqrt(5.0) - 1.0);
+	const bool spinful = (basisdim % 2 == 0);
+	arma::cx_mat O = arma::zeros<arma::cx_mat>(basisdim, basisdim);
+	for (int a = 0; a < basisdim; a++){
+		for (int b = 0; b < basisdim; b++){
+			if (spinful && (a % 2) != (b % 2)) continue;
+			double t = g*(double)(a + 1)*(double)(b + 1);
+			O(a, b) = 1E-3*(t - std::floor(t));
+		}
+		if (spinful) O(a, a) += (a % 2 == 0) ? 0.5 : -0.5;
+	}
+	arma::uword i = 0;
+	while (i < eigval.n_elem){
+		arma::uword j = i + 1;
+		while (j < eigval.n_elem && std::abs(eigval(j) - eigval(j - 1)) < 1E-7) j++;
+		if (j - i > 1){
+			arma::cx_mat V = eigvec.cols(i, j - 1);
+			arma::cx_mat S = V.t() * O * V;
+			S = (S + S.t())/2.0;
+			arma::vec w; arma::cx_mat U;
+			arma::eig_sym(w, U, S);
+			eigvec.cols(i, j - 1) = V * U;
+		}
+		i = j;
+	}
 }
 
 /**
@@ -146,8 +190,10 @@ void SystemTB::solveBands(const arma::rowvec& k, const arma::mat& mask, arma::ve
 		const arma::cx_mat sRoot = inverseSquareRoot(overlap(k) % mask, k);
 		h = sRoot * h * sRoot;
 	}
+	h = (h + h.t()) / 2.0;
 
 	arma::eig_sym(eigval, eigvec, h);
+	fixDegenerateBasis(eigval, eigvec);
 }
 
 /**
@@ -185,7 +231,9 @@ arma::cx_mat SystemTB::lowdinMatrix(const arma::rowvec& k) const {
  * @param k kpoint it belongs to, for the error messages.
  * @return S^-1/2.
 */
-arma::cx_mat SystemTB::inverseSquareRoot(const arma::cx_mat& s, const arma::rowvec& k) const {
+arma::cx_mat SystemTB::inverseSquareRoot(const arma::cx_mat& sIn, const arma::rowvec& k) const {
+	// Enforce Hermiticity on the overlap before diagonalizing
+	const arma::cx_mat s = (sIn + sIn.t()) / 2.0;
 	arma::vec eigval;
 	arma::cx_mat eigvec;
 	const std::string kLabel = "k = (" + std::to_string(k(0)) + ", " + std::to_string(k(1)) + ", " + std::to_string(k(2)) + ")";
@@ -265,7 +313,7 @@ arma::cx_vec SystemTB::atomicToLatticeGauge(const arma::cx_vec& coefs, const arm
  * @param eigvec State.
  * @returns Expectation value of Sz.
  * */
-double SystemTB::expectedSpinZValue(const arma::cx_vec& eigvec){
+double SystemTB::expectedSpinZValue(const arma::cx_vec& eigvec) const{
 
 	arma::cx_vec spinEigvalues = {1./2, -1./2};
     arma::cx_vec spinVector = arma::kron(arma::ones(basisdim/2), spinEigvalues);
@@ -365,5 +413,305 @@ arma::cx_vec SystemTB::velocity(const arma::rowvec k, int fBand, int sBand) cons
 
     return velocityMatrixElement;
 };
+
+/**
+ * Method to track bands and eliminate weird relabeling. 
+ * Same-spin bands are ordered by energy.
+ * Opposite spin bands use overlap to eliminate label switching when crossing.
+ */
+void SystemTB::trackBands(const std::vector<arma::cx_mat>& prevEigvecs,
+						  const std::vector<arma::vec>&    prevSpinZs,
+						  const std::vector<arma::vec>&    prevEigvals,
+						  arma::cx_mat&                    eigvec,
+						  arma::vec&                       eigval,
+						  double                           spinTol) const {
+							  
+	int nbands  = eigvec.n_cols;
+	int history = prevEigvecs.size();
+	
+	arma::vec newSpinZ(nbands);
+	for (int j = 0; j < nbands; j++)
+		newSpinZ(j) = expectedSpinZValue(eigvec.col(j));
+	
+	arma::mat absOverlap(nbands, nbands, arma::fill::zeros);
+	double totalWeight = 0;
+	for (int h = 0; h < history; h++) {
+		double weight = std::pow(2.0, h);
+		absOverlap += weight * arma::abs(arma::cx_mat(prevEigvecs[h].t() * eigvec));
+		totalWeight += weight;
+	}
+	absOverlap /= totalWeight;
+	
+	arma::vec referenceEigval = prevEigvals.back();
+	
+	double maxEnergyDiff = 0;
+	for (int i = 0; i < nbands; i++){
+		for (int j = 0; j < nbands; j++){
+			maxEnergyDiff = std::max(maxEnergyDiff, std::abs(eigval(j) - referenceEigval(i)));
+		}
+	}
+	if (maxEnergyDiff < 1e-12) maxEnergyDiff = 1.0;
+			
+	const double energyPenaltyScale   = 1e-3;
+	const double spinPenaltyScale     = 1e-3;
+	const double sameSpinBlockPenalty = 1e6;
+	
+	// Build cost matrix — block all same-spin assignments initially
+	arma::mat cost(nbands, nbands, arma::fill::value(sameSpinBlockPenalty));
+	
+	// For opposite-spin pairs: use overlap + energy proximity
+	for (int i = 0; i < nbands; i++) {
+		for (int j = 0; j < nbands; j++) {
+			double spinDiff = std::abs(newSpinZ(j) - prevSpinZs.back()(i));
+			if (spinDiff >= 0.1) {
+				double energyDiff = std::abs(eigval(j) - referenceEigval(i)) / maxEnergyDiff;
+				cost(i, j) = -absOverlap(i, j)
+				+ spinPenaltyScale  * spinDiff
+				+ energyPenaltyScale * energyDiff;
+			}
+		}
+	}
+	
+	// For same-spin pairs: assign k-th by energy to k-th by energy (no swapping)
+	std::vector<int> prevUpIdx, prevDownIdx, newUpIdx, newDownIdx;
+	for (int i = 0; i < nbands; i++) {
+		if (prevSpinZs.back()(i) > 0) prevUpIdx.push_back(i);
+		else                           prevDownIdx.push_back(i);
+	}
+	for (int j = 0; j < nbands; j++) {
+		if (newSpinZ(j) > 0) newUpIdx.push_back(j);
+		else                  newDownIdx.push_back(j);
+	}
+	std::sort(prevUpIdx.begin(), prevUpIdx.end(),
+			[&](int a, int b){ return referenceEigval(a) < referenceEigval(b); });
+	std::sort(prevDownIdx.begin(), prevDownIdx.end(),
+			[&](int a, int b){ return referenceEigval(a) < referenceEigval(b); });
+	std::sort(newUpIdx.begin(), newUpIdx.end(),
+			[&](int a, int b){ return eigval(a) < eigval(b); });
+	std::sort(newDownIdx.begin(), newDownIdx.end(),
+			[&](int a, int b){ return eigval(a) < eigval(b); });
+	
+	for (int k = 0; k < (int)prevUpIdx.size() && k < (int)newUpIdx.size(); k++) {
+		int i = prevUpIdx[k], j = newUpIdx[k];
+		double energyDiff = std::abs(eigval(j) - referenceEigval(i)) / maxEnergyDiff;
+		cost(i, j) = -absOverlap(i, j) + energyPenaltyScale * energyDiff;
+	}
+	for (int k = 0; k < (int)prevDownIdx.size() && k < (int)newDownIdx.size(); k++) {
+		int i = prevDownIdx[k], j = newDownIdx[k];
+		double energyDiff = std::abs(eigval(j) - referenceEigval(i)) / maxEnergyDiff;
+		cost(i, j) = -absOverlap(i, j) + energyPenaltyScale * energyDiff;
+	}
+	
+	// Hungarian algorithm
+	std::vector<int> rowAssignment(nbands);
+	std::vector<int> p(nbands + 1, 0);
+	arma::vec u(nbands + 1, arma::fill::zeros);
+	arma::vec v(nbands + 1, arma::fill::zeros);
+	std::vector<int> way(nbands + 1, 0);
+	
+	for (int i = 1; i <= nbands; i++) {
+		p[0] = i;
+		int j0 = 0;
+		arma::vec minVal(nbands + 1, arma::fill::value(std::numeric_limits<double>::max()));
+		std::vector<bool> used(nbands + 1, false);
+		do {
+			used[j0] = true;
+			int i0 = p[j0], j1 = -1;
+			double delta = std::numeric_limits<double>::max();
+			for (int j = 1; j <= nbands; j++) {
+				if (!used[j]) {
+					double cur = cost(i0 - 1, j - 1) - u(i0) - v(j);
+					if (cur < minVal(j)) {
+						minVal(j) = cur;
+						way[j] = j0;
+					}
+					if (minVal(j) < delta) {
+						delta = minVal(j);
+						j1 = j;
+					}
+				}
+			}
+			for (int j = 0; j <= nbands; j++) {
+				if (used[j]) { u(p[j]) += delta; v(j) -= delta; }
+				else          { minVal(j) -= delta; }
+			}
+			j0 = j1;
+		} while (p[j0] != 0);
+		do {
+			int j1 = way[j0];
+			p[j0] = p[j1];
+			j0 = j1;
+		} while (j0);
+	}
+	for (int j = 1; j <= nbands; j++){
+		if (p[j] != 0) rowAssignment[p[j] - 1] = j - 1;
+	}
+		
+	arma::cx_mat reorderedEigvec(eigvec.n_rows, nbands);
+	arma::vec    reorderedEigval(nbands);
+	for (int i = 0; i < nbands; i++) {
+		reorderedEigvec.col(i) = eigvec.col(rowAssignment[i]);
+		reorderedEigval(i)     = eigval(rowAssignment[i]);
+	}
+	eigvec = reorderedEigvec;
+	eigval = reorderedEigval;
+}
+
+/**
+ * Method to write energy bands to file with optional spin-continuity tracking.
+ * @details Overrides System::solveBands(string) to add band tracking via
+ * spin quantum number, which requires SystemTB-specific methods.
+ * @param kpointsfile File with the kpoints where we want to obtain the bands.
+ * @param bandTracking Whether to reorder eigenstates at each k to preserve
+ *                     spin character through crossings.
+ */
+void SystemTB::solveBands(std::string kpointsfile, bool bandTracking, double spinTol) const {
+	std::ifstream inputfile;
+	std::string line;
+	double kx, ky, kz;
+	
+	// Read all kpoints first
+	std::vector<arma::rowvec> kpoints;
+	try {
+		inputfile.open(kpointsfile.c_str());
+		while (std::getline(inputfile, line)) {
+			std::istringstream iss(line);
+			iss >> kx >> ky >> kz;
+			kpoints.push_back(arma::rowvec{kx, ky, kz});
+		}
+	}
+	catch (const std::exception& e) {
+		std::cerr << e.what() << std::endl;
+		return;
+	}
+	
+	int nk = kpoints.size();
+	arma::vec eigval;
+	arma::cx_mat eigvec;
+	
+	solveBands(kpoints[0], eigval, eigvec);
+	int nbands = eigval.n_elem;
+	
+	std::vector<arma::vec>    allEigvals(nk);
+	std::vector<arma::cx_mat> allEigvecs(nk);
+	allEigvals[0] = eigval;
+	allEigvecs[0] = eigvec;
+	
+	const int historySize = 4;
+	std::vector<arma::cx_mat> prevEigvecs;
+	std::vector<arma::vec>    prevSpinZs;
+	std::vector<arma::vec>    prevEigvals;
+	arma::rowvec prevStep(3, arma::fill::zeros);
+	arma::rowvec prevKpoint = kpoints[0];
+	
+	arma::vec spinZ(nbands);
+	for (int ib = 0; ib < nbands; ib++)
+		spinZ(ib) = expectedSpinZValue(eigvec.col(ib));
+	prevEigvecs.push_back(eigvec);
+	prevSpinZs.push_back(spinZ);
+	prevEigvals.push_back(eigval);
+	
+	for (int ik = 1; ik < nk; ik++) {
+		solveBands(kpoints[ik], eigval, eigvec);
+		
+		arma::rowvec step = kpoints[ik] - prevKpoint;
+		double stepNorm     = arma::norm(step);
+		double prevStepNorm = arma::norm(prevStep);
+		bool segmentChange  = false;
+		
+		if (stepNorm > 1e-10 && prevStepNorm > 1e-10) {
+			double cosAngle = arma::dot(step / stepNorm, prevStep / prevStepNorm);
+			segmentChange = (cosAngle < 0.99);
+		}
+		
+		if (bandTracking) {
+			trackBands(prevEigvecs, prevSpinZs, prevEigvals, eigvec, eigval, spinTol);
+			if (segmentChange) {
+				prevEigvecs.clear();
+				prevSpinZs.clear();
+				prevEigvals.clear();
+			}
+		}
+		
+		allEigvals[ik] = eigval;
+		allEigvecs[ik] = eigvec;
+		
+		if (bandTracking) {
+			arma::vec sz(nbands);
+			for (int ib = 0; ib < nbands; ib++)
+				sz(ib) = expectedSpinZValue(eigvec.col(ib));
+			prevEigvecs.push_back(eigvec);
+			prevSpinZs.push_back(sz);
+			prevEigvals.push_back(eigval);
+			if ((int)prevEigvecs.size() > historySize) {
+				prevEigvecs.erase(prevEigvecs.begin());
+				prevSpinZs.erase(prevSpinZs.begin());
+				prevEigvals.erase(prevEigvals.begin());
+			}
+		}
+		
+		prevStep = (stepNorm > 1e-10) ? step / stepNorm : prevStep;
+		prevKpoint = kpoints[ik];
+	}
+	
+	// Backward correction pass
+	if (bandTracking) {
+		std::vector<arma::vec> allSpinZ(nk, arma::vec(nbands));
+		for (int ik = 0; ik < nk; ik++)
+			for (int ib = 0; ib < nbands; ib++)
+				allSpinZ[ik](ib) = expectedSpinZValue(allEigvecs[ik].col(ib));
+		
+		bool anySwap = true;
+		int maxIter = 20;
+		while (anySwap && maxIter-- > 0) {
+			anySwap = false;
+			for (int ik = 1; ik < nk - 1; ik++) {
+				for (int a = 0; a < nbands - 1; a++) {
+					for (int b = a + 1; b < nbands; b++) {
+						// Only same-spin pairs — but per new directive, do NOT swap same-spin
+						// so skip this block entirely; backward pass only corrects opposite-spin
+						if (std::abs(allSpinZ[ik](a) - allSpinZ[ik](b)) < 0.1) continue;
+						
+						int window = std::min(4, std::min(ik, nk - 1 - ik));
+						double costNoSwap = 0, costSwap = 0;
+						for (int w = 1; w <= window; w++) {
+							double wa = 1.0 / w;
+							costNoSwap +=
+							wa * std::pow(allEigvals[ik](a) - allEigvals[ik-w](a), 2) +
+							wa * std::pow(allEigvals[ik](b) - allEigvals[ik-w](b), 2) +
+							wa * std::pow(allEigvals[ik+w](a) - allEigvals[ik](a), 2) +
+							wa * std::pow(allEigvals[ik+w](b) - allEigvals[ik](b), 2);
+							costSwap +=
+							wa * std::pow(allEigvals[ik](b) - allEigvals[ik-w](a), 2) +
+							wa * std::pow(allEigvals[ik](a) - allEigvals[ik-w](b), 2) +
+							wa * std::pow(allEigvals[ik+w](a) - allEigvals[ik](b), 2) +
+							wa * std::pow(allEigvals[ik+w](b) - allEigvals[ik](a), 2);
+						}
+						
+						if (costSwap < costNoSwap * 0.99) {
+							std::swap(allEigvals[ik](a), allEigvals[ik](b));
+							arma::cx_vec tmp = allEigvecs[ik].col(a);
+							allEigvecs[ik].col(a) = allEigvecs[ik].col(b);
+							allEigvecs[ik].col(b) = tmp;
+							std::swap(allSpinZ[ik](a), allSpinZ[ik](b));
+							anySwap = true;
+						}
+					}
+				}
+			}
+		}
+	}
+	
+	// Write output
+	std::string outputfilename = kpointsfile + ".bands";
+	FILE* bandfile = fopen(outputfilename.c_str(), "w");
+	for (int ik = 0; ik < nk; ik++) {
+		for (int i = 0; i < (int)allEigvals[ik].n_elem; i++)
+			fprintf(bandfile, "%12.6f\t", allEigvals[ik](i));
+		fprintf(bandfile, "\n");
+	}
+	fclose(bandfile);
+	arma::cout << "Done" << arma::endl;
+}
 
 }

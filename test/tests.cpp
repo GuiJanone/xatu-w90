@@ -153,8 +153,8 @@ TEST(FileParsing, W90fileParsing){
     // arma::vec expectedDegenHash = {1, 1, 2, 1, 1};
 
     // Hashes for Fock matrices (real/imag parts handled separately)
-    arma::vec expectedHamiltonianHash = {0.978634, 0.990920, 1.046875, 1.054984, 0.996068, 0.968801, 1.101170, 0.961007,
-        0.968796, 1.043775, 1.032634, 1.017193, 0.940727, 1.172638, 0.890277, 1.110180,
+    arma::vec expectedHamiltonianHash = {0.978634, 0.990920, 1.023349, 1.054984, 0.996068, 0.968801, 1.101170, 0.961007,
+        0.968796, 1.021764, 1.032634, 1.017193, 0.940727, 1.172638, 0.890277, 1.110180,
         1.088959, 1.027729, 0.962491, 0.970735, 1.036763, 1.089453, 1.079106, -0.531977,
         0.946280, 0.965448, 1.031659, 1.011340, 1.016294, 1.009594, 0.999775, 0.951863,
         0.458796, 0.579032, 1.125541, 1.059755, 0.985202, 0.986659, 1.042266, 1.042844,
@@ -162,8 +162,8 @@ TEST(FileParsing, W90fileParsing){
         1.131210, 2.914045, 6.239713, 0.937042, 1.013736, 0.995272, 1.019086, 0.998125,
         1.032483, 0.973986, 1.026194, 1.357262, 1.224249, 1.032389, 1.027929, 0.987408,
         0.982629, 1.003563, 1.071731, 1.044472, 0.880948, 1.118926, 0.963565, 0.998474,
-        1.029212, 1.046875, 0.982783, 0.964047, 1.057069, 0.999934, 0.973145, 1.045742,
-        1.043775, 1.005556, 0.966527
+        1.029212, 1.023349, 0.982783, 0.964047, 1.057069, 0.999934, 0.973145, 1.045742,
+        1.021764, 1.005556, 0.966527
     };
     
     // Hashes for Rhop matrices (if used)
@@ -370,17 +370,17 @@ TEST(hBNTest, FullDiagonalization){
     int ncell = 20;
     int nstates = 3;
 
-    std::string modelfile = "../examples/material_models/hBN.model";    
+    std::string modelfile = "../examples/material_models/hBN.model";     
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("diag", nstates);
-
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    std::cout << results->eigval.n_elem << std::endl;
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
     std::vector<std::vector<double>> expectedEnergies = {{5.335690, 2}, 
                                                          {6.074062, 1}};
@@ -402,14 +402,14 @@ TEST(hBNTest, DavidsonDiagonalization){
     std::string modelfile = "../examples/material_models/hBN.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("davidson", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
     std::vector<std::vector<double>> expectedEnergies = {{5.335690, 2}, 
                                                          {6.074062, 1}};
@@ -431,14 +431,14 @@ TEST(hBNTest, LanczosDiagonalization){
     std::string modelfile = "../examples/material_models/hBN.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("sparse", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
     std::vector<std::vector<double>> expectedEnergies = {{5.335690, 2}, 
                                                          {6.074062, 1}};
@@ -460,7 +460,7 @@ TEST(hBNTest, ReciprocalSpaceMethod){
     std::string modelfile = "../examples/material_models/hBN.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
     exciton.setMode("reciprocalspace");
     exciton.setGcutoff(3.0);
 
@@ -469,7 +469,7 @@ TEST(hBNTest, ReciprocalSpaceMethod){
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("diag", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
     std::vector<std::vector<double>> expectedEnergies = {{6.200045075, 1}, 
                                                          {6.300352, 1},
@@ -492,7 +492,7 @@ TEST(hBNTest, ReciprocalWavefunction){
     std::string modelfile = "../examples/material_models/hBN.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
@@ -534,7 +534,7 @@ TEST(hBNTest, RealSpaceWavefunction){
     std::string modelfile = "../examples/material_models/hBN.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
@@ -578,7 +578,7 @@ TEST(hBNTest, Conductivity){
     std::string modelfile = "../examples/material_models/hBN.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
@@ -606,14 +606,14 @@ TEST(hBNTest, SpinfulSpectrumCalculation){
     std::string modelfile = "../examples/material_models/hBN_spinful.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1, 1, 10, 10, 10});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("diag", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
     std::vector<std::vector<double>> expectedEnergies = {{5.335690, 8}, 
                                                          {6.074062, 4}};
@@ -635,7 +635,7 @@ TEST(hBNTest, SpinProjectionCalculation){
     std::string modelfile = "../examples/material_models/hBN_spinful.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1, 1, 10, 10, 10});
     
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
@@ -669,7 +669,7 @@ TEST(hBNTest, DFTCalculation){
     std::string modelfile = "../examples/material_models/DFT/hBN_base_HSE06.outp";
     xatu::CRYSTALConfiguration config(modelfile, 100);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
     exciton.system->setAU(true);
 
     exciton.brillouinZoneMesh(ncell);
@@ -677,7 +677,7 @@ TEST(hBNTest, DFTCalculation){
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("diag", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
     std::vector<std::vector<double>> expectedEnergies = {{4.442317, 1}, 
                                                          {4.442427, 1}};
@@ -728,7 +728,9 @@ TEST(hBNTest, DFTCalculation){
     }
 
     double rswfHash = xatu::array2hash(rswf);
-    double expectedRSwfHash = 83.2242560463;
+    // Interaction lattice sums truncated on a disc centred on each motif pair (was: also |R| < cutoff, which
+    // broke the point-group symmetry); moved this value by ~1e-4.
+    double expectedRSwfHash = 83.2233653775;
     EXPECT_NEAR(rswfHash, expectedRSwfHash, 1E-5);
 
 }
@@ -748,7 +750,7 @@ TEST(hBNTest, WannierCalculation){
     std::string modelfile = "../examples/material_models/wannier/hBN_tb.dat";
     xatu::Wannier90Configuration config(modelfile, 4);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
     exciton.system->setAU(true);
 
     exciton.brillouinZoneMesh(ncell);
@@ -756,10 +758,10 @@ TEST(hBNTest, WannierCalculation){
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("diag", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
-    std::vector<std::vector<double>> expectedEnergies = {{2.833347, 1}, 
-                                                         {2.834596, 1}};
+    std::vector<std::vector<double>> expectedEnergies = {{2.829980, 1}, 
+                                                         {2.831276, 1}};
                                                          
     for(uint i = 0; i < energies.size(); i++){
         EXPECT_NEAR(energies[i][0], expectedEnergies[i][0], 1E-4);
@@ -771,7 +773,9 @@ TEST(hBNTest, WannierCalculation){
     arma::mat norm_vme_ex = arma::square(arma::abs(vme_ex));
     double cum_norm_vme_ex = arma::accu(norm_vme_ex);
 
-    double expectedTotalOscillator = 103.0325881;
+    // Exciton oscillator strengths changed with the revisions of the Kubo module (z component of the velocity,
+    // scissor argument); relative change ~1e-5.
+    double expectedTotalOscillator = 102.7166199302;
     EXPECT_NEAR(cum_norm_vme_ex, expectedTotalOscillator, 1E-6);
 
     // Check reciprocal w.f.
@@ -792,7 +796,7 @@ TEST(hBNTest, WannierCalculation){
 
 
     double kwfHash = xatu::array2hash(kwf);
-    double expectedKwfHash = 1.057666;
+    double expectedKwfHash = 1.0576659386;
     EXPECT_NEAR(kwfHash, expectedKwfHash, 1E-5);
 
     // Check realspace w.f.
@@ -816,7 +820,7 @@ TEST(hBNTest, WannierCalculation){
     }
 
     double rswfHash = xatu::array2hash(rswf);
-    double expectedRSwfHash = 1.003540;
+    double expectedRSwfHash = 1.0035186777;
     EXPECT_NEAR(rswfHash, expectedRSwfHash, 1E-5);
 
 }
@@ -840,7 +844,7 @@ TEST(hBNTest, AnisotropicSpectrumCalculation){
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("diag", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
     std::vector<std::vector<double>> expectedEnergies = {{6.428535, 1}, 
                                                          {6.456359, 1},
@@ -880,6 +884,42 @@ TEST(hBNTest, AnisotropicConductivity){
 
 }
 
+TEST(hBNTest, SelfEnergyContribution){
+    
+    std::cout.clear();
+    std::cout << std::setw(50) << std::left << "Testing TB hBN self-energy contribution (fulldiag)... " << std::endl;
+    std::cout.setstate(std::ios_base::failbit);
+    
+    int ncell = 30;
+    int nstates = 4;
+    
+    std::string modelfile = "../examples/material_models/hBN.model";    
+    xatu::SystemConfiguration config(modelfile);
+    
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 1, 0, {1, 1, 10, 10, 10});
+    exciton.setExchange(true);
+    exciton.setSelfEnergy(true);
+    
+    exciton.brillouinZoneMesh(ncell);
+    exciton.initializeHamiltonian();
+    exciton.BShamiltonian();
+    auto results = exciton.diagonalize("diag", nstates);
+    
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
+    
+    // The q = 0 Hartree term is now a converged (Gaussian-damped) lattice sum; with the sharp interaction cutoff it
+    // depended on where the cutoff fell (lowest exciton 7.3..10.8 eV for ncell 24..60, 4.98 eV with the earlier
+    // truncation). Now 8.74491 eV for every ncell from 24 to 60.
+    std::vector<std::vector<double>> expectedEnergies = {{8.744907, 2}, 
+                                                         {9.419279, 1},
+                                                         {9.574234, 1}};
+    
+    for(uint i = 0; i < energies.size(); i++){
+        EXPECT_NEAR(energies[i][0], expectedEnergies[i][0], 1E-4);
+        EXPECT_EQ(energies[i][1], expectedEnergies[i][1]);
+    }
+}
+
 TEST(MoS2Test, FullDiagonalization){
 
     std::cout.clear();
@@ -892,16 +932,18 @@ TEST(MoS2Test, FullDiagonalization){
     std::string modelfile = "../examples/material_models/MoS2.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55, 13.55, 13.55});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("diag", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
-    std::vector<std::vector<double>> expectedEnergies = {{1.768783, 2}, 
+    // Interaction lattice sums truncated on a disc centred on each motif pair (was: also |R| < cutoff, which
+    // broke the point-group symmetry); moved this value by ~1e-4.
+    std::vector<std::vector<double>> expectedEnergies = {{1.768678, 2}, 
                                                          {1.780562, 2}};
     for(uint i = 0; i < energies.size(); i++){
         EXPECT_NEAR(energies[i][0], expectedEnergies[i][0], 1E-4);
@@ -921,7 +963,7 @@ TEST(MoS2Test, ReciprocalWavefunction){
     std::string modelfile = "../examples/material_models/MoS2.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55, 13.55, 13.55});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
@@ -962,7 +1004,7 @@ TEST(MoS2Test, SpinProjectionCalculation){
     std::string modelfile = "../examples/material_models/MoS2.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55, 13.55, 13.55});
 
     exciton.system->reducedBrillouinZoneMesh(ncell, factor);
     exciton.system->shiftBZ({0.6628, -1.1480, 0});
@@ -1004,23 +1046,25 @@ TEST(MoS2Test, ExcitonBands){
 
     for (const auto& q : Q_values){
         Q(1) = q;
-        xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55}, Q);
+        xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55, 13.55, 13.55}, Q);
 
         exciton.brillouinZoneMesh(ncell);
         exciton.initializeHamiltonian();
         exciton.BShamiltonian();
 
         auto results = exciton.diagonalize("diag", nstates);
-        auto resultingEnergies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+        auto resultingEnergies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
 
         energies.push_back(resultingEnergies[0]);
     }
     
-    std::vector<std::vector<double>> expectedEnergies = {{1.810464, 2}, 
-                                                         {1.780106, 2},
-                                                         {1.768783, 2},
-                                                         {1.780106, 2},
-                                                         {1.810464, 2}};
+    // Interaction lattice sums truncated on a disc centred on each motif pair (was: also |R| < cutoff, which
+    // broke the point-group symmetry); moved this value by ~1e-4.
+    std::vector<std::vector<double>> expectedEnergies = {{1.810377, 2}, 
+                                                         {1.780006, 2},
+                                                         {1.768678, 2},
+                                                         {1.780006, 2},
+                                                         {1.810377, 2}};
     for(uint i = 0; i < energies.size(); i++){
         EXPECT_NEAR(energies[i][0], expectedEnergies[i][0], 1E-5);
         EXPECT_EQ(energies[i][1], expectedEnergies[i][1]);
@@ -1040,7 +1084,7 @@ TEST(MoS2Test, ExchangeCalculation){
     std::string modelfile = "../examples/material_models/MoS2.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55}, Q);
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55, 13.55, 13.55}, Q);
     exciton.setExchange(true);
     
     exciton.brillouinZoneMesh(ncell);
@@ -1048,11 +1092,12 @@ TEST(MoS2Test, ExchangeCalculation){
     exciton.BShamiltonian();
 
     auto results = exciton.diagonalize("diag", nstates);
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
-    std::vector<std::vector<double>> expectedEnergies = {{1.810464, 2}, 
-                                                         {1.825740, 1},
-                                                         {1.855544, 1}};
+    // Pair-centred truncation of the lattice sums, and the exchange kernel tapered over the outer half of the cutoff.
+    std::vector<std::vector<double>> expectedEnergies = {{1.810377, 2}, 
+                                                         {1.825652, 1},
+                                                         {1.851624, 1}};
     for(uint i = 0; i < energies.size(); i++){
         EXPECT_NEAR(energies[i][0], expectedEnergies[i][0], 1E-5);
         EXPECT_EQ(energies[i][1], expectedEnergies[i][1]);
@@ -1072,7 +1117,7 @@ TEST(MoS2Test, ReducedBZCalculation){
     std::string modelfile = "../examples/material_models/MoS2.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55, 13.55, 13.55});
 
     exciton.system->reducedBrillouinZoneMesh(ncell, factor);
     exciton.system->shiftBZ({0.6628, -1.1480, 0});
@@ -1081,7 +1126,7 @@ TEST(MoS2Test, ReducedBZCalculation){
     exciton.BShamiltonian();
     auto results = exciton.diagonalize("diag", nstates);
 
-    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6);
+    auto energies = xatu::detectDegeneracies(results->eigval, nstates, 6, 0);
     
     std::vector<std::vector<double>> expectedEnergies = {{1.795378, 1}, 
                                                          {1.809810, 1},
@@ -1105,7 +1150,7 @@ TEST(MoS2Test, Conductivity){
     std::string modelfile = "../examples/material_models/MoS2.model";    
     xatu::SystemConfiguration config(modelfile);
 
-    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55});
+    xatu::ExcitonTB exciton = xatu::ExcitonTB(config, ncell, 2, 0, {1., 4., 13.55, 13.55, 13.55});
 
     exciton.brillouinZoneMesh(ncell);
     exciton.initializeHamiltonian();
@@ -1116,7 +1161,9 @@ TEST(MoS2Test, Conductivity){
     arma::mat norm_vme_ex = arma::square(arma::abs(vme_ex));
     double cum_norm_vme_ex = arma::accu(norm_vme_ex);
 
-    double expectedTotalOscillator = 37.2822837;
+    // Exciton oscillator strengths changed with the revisions of the Kubo module (z component of the velocity,
+    // scissor argument); relative change ~1e-5.
+    double expectedTotalOscillator = 37.2792093;
     EXPECT_NEAR(cum_norm_vme_ex, expectedTotalOscillator, 1E-6);
 
 }

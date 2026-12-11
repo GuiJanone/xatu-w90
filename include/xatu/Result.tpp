@@ -1,8 +1,9 @@
 #ifndef RESULT_TPP
 #define RESULT_TPP
-
+#include <hdf5.h>
 #include "xatu/Result.hpp"
 #include <complex>
+#include <cinttypes>
 
 namespace xatu {
 
@@ -24,19 +25,20 @@ Result<T>::Result(Exciton<T>* exciton, arma::vec& eigval, arma::cx_mat& eigvec) 
  */
 template <typename T>
 double Result<T>::kineticEnergy(int stateindex){
-    arma::cx_vec coefs = eigvec.col(stateindex);
+    arma::cx_vec X, Y;
+    splitXY(resonantOffset() + stateindex, X, Y);
     arma::vec HK = arma::zeros(exciton->excitonbasisdim);
 
-    for (uint32_t n = 0; n < exciton->excitonbasisdim; n++){
-        int v = exciton_->bandToIndex[exciton->basisStates(n, 0)];
-        int c = exciton_->bandToIndex[exciton->basisStates(n, 1)];
-        uint32_t k_index = exciton->basisStates(n, 2);
-        uint32_t kQ_index = k_index;
+    for (uint64_t n = 0; n < exciton->excitonbasisdim; n++){
+        uint64_t v = exciton_->bandToIndex[exciton->basisStates(n, 0)];
+        uint64_t c = exciton_->bandToIndex[exciton->basisStates(n, 1)];
+        uint64_t k_index = exciton->basisStates(n, 2);
+        uint64_t kQ_index = k_index;
 
         HK(n) = exciton->eigvalKQStack.col(kQ_index)(c) - exciton->eigvalKStack.col(k_index)(v);
     }
 
-    std::complex<double> energy = arma::cdot(coefs, HK % coefs);
+    std::complex<double> energy = arma::cdot(X, HK % X) - arma::cdot(Y, HK % Y);
     return energy.real();
 }
 
@@ -49,7 +51,7 @@ double Result<T>::kineticEnergy(int stateindex){
  */
 template <typename T>
 double Result<T>::potentialEnergy(int stateindex){
-    std::complex<double> energy = eigval(stateindex) - kineticEnergy(stateindex);
+    std::complex<double> energy = eigval(resonantOffset() + stateindex) - kineticEnergy(stateindex);
     return energy.real();
 }
 
@@ -72,7 +74,7 @@ double Result<T>::bindingEnergy(int stateindex, double gap){
         std::cout << "Provided gap value must be positive" << std::endl;
     }
 
-    energy = eigval(stateindex) - gap;
+    energy = eigval(resonantOffset() + stateindex) - gap;
     return energy;
 }
 
@@ -85,7 +87,7 @@ double Result<T>::bindingEnergy(int stateindex, double gap){
 template <typename T>
 double Result<T>::determineGap(){
     int stateindex = 0; // Ground state
-    int kIndex = findExcitonPeak(stateindex);
+    uint64_t kIndex = findExcitonPeak(stateindex);
     int valence = exciton->bandToIndex[exciton->valenceBands.max()];
     int conduction = exciton->bandToIndex[exciton->conductionBands.min()];
 
@@ -111,13 +113,13 @@ double Result<T>::ftExcitonEnvelope(int stateindex, const arma::rowvec& electron
     int kBlock = 0;
     int kBlockEnd = 0;
 
-    int dimTB = system->basisdim;
-    int nk = system->nk;
+    uint64_t dimTB = system->basisdim;
+    arma::uword nk = system->nk;
     arma::cx_double ft;
     std::complex<double> imag(0,1);
     // Matrix dimension is: #orbitals*#motif*#orbitals
 
-    for (int i = 0; i < nk; i++){
+    for (arma::uword i = 0; i < nk; i++){
 
         kBlockEnd += (exciton->excitonbasisdim/nk);
         
@@ -143,10 +145,18 @@ double Result<T>::ftExcitonEnvelope(int stateindex, const arma::rowvec& electron
  */
 template <typename T>
 arma::cx_vec Result<T>::spinX(int stateIndex){
-    arma::cx_vec coefs = eigvec.col(stateIndex);
-    arma::cx_vec spin = spinX(coefs);
-
-    return spin;
+    // stateIndex is absolute (caller applies resonantOffset before passing).
+    // subvec extracts only the resonant (X) block — the check inside
+    // spinX(const arma::cx_vec&) for full BSE is therefore redundant.
+    
+    // arma::cx_vec coefs = eigvec.col(stateIndex).subvec(0, exciton->excitonbasisdim - 1);
+    // return spinX(coefs);
+    arma::cx_vec X, Y;
+    splitXY(stateIndex, X, Y);
+    arma::cx_vec resX = spinX(X);
+    arma::cx_vec resY = spinX(Y);
+    return resX - resY;
+    
 }
 
 /* -------------------- Output -------------------- */
@@ -160,20 +170,27 @@ arma::cx_vec Result<T>::spinX(int stateIndex){
  * @param textfile Pointer to file to write the reciprocal amplitude.
  */
 template <typename T>
-void Result<T>::writeReciprocalAmplitude(const arma::cx_vec& statecoefs, FILE* textfile){
+void Result<T>::writeReciprocalAmplitude(const arma::cx_vec& X, const arma::cx_vec& Y, FILE* textfile){
     fprintf(textfile, "kx\tky\tkz\tProb.\n");
     int nbandsCombinations = exciton->conductionBands.n_elem * exciton->valenceBands.n_elem;
-    for (int i = 0; i < system->kpoints.n_rows; i++){
+    for (arma::uword i = 0; i < system->kpoints.n_rows; i++){
         double coef = 0;
         for(int nband = 0; nband < nbandsCombinations; nband++){
-            coef += abs(statecoefs(nbandsCombinations*i + nband))*
-                    abs(statecoefs(nbandsCombinations*i + nband));
+            coef += std::norm(X(nbandsCombinations*i + nband))
+            - std::norm(Y(nbandsCombinations*i + nband));
         };
-        coef /= arma::norm(system->kpoints.row(1) - system->kpoints.row(0)); // L2 norm instead of l2
-        fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%11.8lf\n", 
-                    system->kpoints.row(i)(0), system->kpoints.row(i)(1), system->kpoints.row(i)(2), coef);
+        coef /= arma::norm(system->kpoints.row(1) - system->kpoints.row(0));
+        fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%11.8le\n", 
+                system->kpoints.row(i)(0), system->kpoints.row(i)(1), system->kpoints.row(i)(2), coef);
     };
     fprintf(textfile, "#\n");
+}
+
+template <typename T>
+void Result<T>::writeReciprocalAmplitude(const arma::cx_vec& statecoefs, FILE* textfile){
+    // Backward-compatible entry point: no Y block available/assumed (TDA-style call).
+    arma::cx_vec Y = arma::zeros<arma::cx_vec>(statecoefs.n_elem);
+    writeReciprocalAmplitude(statecoefs, Y, textfile);
 }
 
 /**
@@ -185,9 +202,17 @@ void Result<T>::writeReciprocalAmplitude(const arma::cx_vec& statecoefs, FILE* t
  */
 template <typename T>
 void Result<T>::writeReciprocalAmplitude(int stateindex, FILE* textfile){
-    arma::cx_vec statecoefs = eigvec.col(stateindex);
-    writeReciprocalAmplitude(statecoefs, textfile);
-};
+    int col    = resonantOffset() + stateindex;
+    int navail = (int)eigvec.n_cols - resonantOffset();
+    if(stateindex < 0 || stateindex >= navail){
+        throw std::invalid_argument(
+            "writeReciprocalAmplitude: stateindex " + std::to_string(stateindex) +
+            " out of range [0, " + std::to_string(navail) + ")");
+    }
+    arma::cx_vec X, Y;
+    splitXY(col, X, Y);
+    writeReciprocalAmplitude(X, Y, textfile);
+}
 
 /**
  * Method to write the reciprocal amplitude of a given state on a extended Brillouin zone.
@@ -197,17 +222,17 @@ void Result<T>::writeReciprocalAmplitude(int stateindex, FILE* textfile){
  * @param textfile Pointer to file. 
  */
 template <typename T>
-void Result<T>::writeExtendedReciprocalAmplitude(const arma::cx_vec& statecoefs, FILE* textfile){
+void Result<T>::writeExtendedReciprocalAmplitude(const arma::cx_vec& X, const arma::cx_vec& Y, FILE* textfile){
     int nbandsCombinations = exciton->conductionBands.n_elem * exciton->valenceBands.n_elem;
     double boxLimit = boundingBoxBZ();
-
-    for (int i = 0; i < system->kpoints.n_rows; i++){
+    
+    for (arma::uword i = 0; i < system->kpoints.n_rows; i++){
         double coef = 0;
         for(int nband = 0; nband < nbandsCombinations; nband++){
-            coef += abs(statecoefs(nbandsCombinations*i + nband))*
-                    abs(statecoefs(nbandsCombinations*i + nband));
+            coef += std::norm(X(nbandsCombinations*i + nband))
+            - std::norm(Y(nbandsCombinations*i + nband));
         };
-        coef /= arma::norm(system->kpoints.row(1) - system->kpoints.row(0)); // L2 norm instead of l2
+        coef /= arma::norm(system->kpoints.row(1) - system->kpoints.row(0));
         arma::mat cells = system->generateCombinations(3, system->ndim, true);
         for(unsigned int n = 0; n < cells.n_rows; n++){
             arma::rowvec cell = arma::rowvec(3);
@@ -216,13 +241,18 @@ void Result<T>::writeExtendedReciprocalAmplitude(const arma::cx_vec& statecoefs,
             }
             arma::rowvec displaced_k = system->kpoints.row(i) + cell;
             if(abs(displaced_k(0)) < boxLimit && abs(displaced_k(1)) < boxLimit){
-                fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%11.8lf\n", 
-                    displaced_k(0), displaced_k(1), displaced_k(2), coef);
+                fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%11.8le\n", 
+                        displaced_k(0), displaced_k(1), displaced_k(2), coef);
             }
         }
-        
     };
     fprintf(textfile, "#\n");
+}
+
+template <typename T>
+void Result<T>::writeExtendedReciprocalAmplitude(const arma::cx_vec& statecoefs, FILE* textfile){
+    arma::cx_vec Y = arma::zeros<arma::cx_vec>(statecoefs.n_elem);
+    writeExtendedReciprocalAmplitude(statecoefs, Y, textfile);
 }
 
 /**
@@ -234,8 +264,48 @@ void Result<T>::writeExtendedReciprocalAmplitude(const arma::cx_vec& statecoefs,
  */
 template <typename T>
 void Result<T>::writeExtendedReciprocalAmplitude(int stateindex, FILE* textfile){
-    arma::cx_vec statecoefs = eigvec.col(stateindex);
-    writeExtendedReciprocalAmplitude(statecoefs, textfile);
+    int col = resonantOffset() + stateindex;
+    int navail = (int)eigvec.n_cols - resonantOffset();
+    if(stateindex < 0 || stateindex >= navail){
+        throw std::invalid_argument(
+            "writeExtendedReciprocalAmplitude: stateindex " + std::to_string(stateindex) +
+            " out of range [0, " + std::to_string(navail) + ")");
+    }
+    arma::cx_vec X, Y;
+    splitXY(col, X, Y);
+    writeExtendedReciprocalAmplitude(X, Y, textfile);
+}
+
+
+template <typename T>
+int Result<T>::resonantOffset() const {
+    if(exciton->TDA) return 0;
+    if(eigval(0) < 0){
+        // Negative states present — offset is half of eigval size,
+        // regardless of whether it equals excitonbasisdim (full diag)
+        // or nstates (partial diag via zheevr/davidson + Cholesky)
+        return (int)eigval.n_elem / 2;
+    }
+    return 0;  // sparse/davidson without Cholesky: all positive
+}
+
+/**
+ * Splits the eigenvector column at absolute index `col` into its resonant (X) and
+ * anti-resonant (Y) blocks. For TDA, or when this state has no Y block, Y is returned
+ * as an all-zero vector of the same length as X.
+ */
+template <typename T>
+void Result<T>::splitXY(int col, arma::cx_vec& X, arma::cx_vec& Y) const {
+    uint64_t dimX = exciton->excitonbasisdim;
+    arma::cx_vec full = eigvec.col(col);
+    if (!exciton->TDA && full.n_elem == 2*dimX){
+        X = full.subvec(0, dimX - 1);
+        Y = full.subvec(dimX, 2*dimX - 1);
+    }
+    else {
+        X = full.subvec(0, dimX - 1);
+        Y = arma::zeros<arma::cx_vec>(dimX);
+    }
 }
 
 /**
@@ -253,10 +323,10 @@ void Result<T>::writePhase(const arma::cx_vec& statecoefs, FILE* textfile){
     fprintf(textfile, "kx\tky\tkz\tMod.\tArg.\n");
     int nbandsCombinations = exciton->conductionBands.n_elem * exciton->valenceBands.n_elem;
     double module, phase;
-    for (int i = 0; i < system->kpoints.n_rows; i++){
+    for (arma::uword i = 0; i < system->kpoints.n_rows; i++){
         module = abs(statecoefs(i));
         phase = arg(statecoefs(i));
-        fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%11.8lf\t%11.8lf\n", 
+        fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%11.8le\t%11.8le\n", 
                     system->kpoints.row(i)(0), system->kpoints.row(i)(1), system->kpoints.row(i)(2), 
                     module, phase);
     };
@@ -272,8 +342,14 @@ void Result<T>::writePhase(const arma::cx_vec& statecoefs, FILE* textfile){
  */
 template <typename T>
 void Result<T>::writePhase(int stateindex, FILE* textfile){
-    arma::cx_vec coefs = eigvec.col(stateindex);
-    writePhase(coefs, textfile);
+    int col    = resonantOffset() + stateindex;
+    int navail = (int)eigvec.n_cols - resonantOffset();
+    if(stateindex < 0 || stateindex >= navail)
+        throw std::invalid_argument(
+            "writeReciprocalAmplitude: stateindex " + std::to_string(stateindex) +
+            " out of range [0, " + std::to_string(navail) + ")");
+    arma::cx_vec statecoefs = eigvec.col(col).subvec(0, exciton->excitonbasisdim - 1);
+    writePhase(statecoefs, textfile);
 }
 
 /**
@@ -293,7 +369,7 @@ void Result<T>::writeExtendedPhase(const arma::cx_vec& statecoefs, FILE* textfil
     int nbandsCombinations = exciton->conductionBands.n_elem * exciton->valenceBands.n_elem;
     double boxLimit = boundingBoxBZ();
     double module, phase;
-    for (int i = 0; i < system->kpoints.n_rows; i++){
+    for (arma::uword i = 0; i < system->kpoints.n_rows; i++){
         module = abs(statecoefs(i));
         module /= arma::norm(system->kpoints.row(1) - system->kpoints.row(0)); // L2 norm instead of l2
 
@@ -305,7 +381,7 @@ void Result<T>::writeExtendedPhase(const arma::cx_vec& statecoefs, FILE* textfil
                                 cells.row(n)(1)*system->reciprocalLattice.row(1);
             arma::rowvec displaced_k = system->kpoints.row(i) + cell;
             if(abs(displaced_k(0)) < boxLimit && abs(displaced_k(1)) < boxLimit){
-                fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%11.8lf\t%11.8lf\n", 
+                fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%11.8le\t%11.8le\n", 
                     displaced_k(0), displaced_k(1), displaced_k(2), module, phase);
             }
         }
@@ -325,7 +401,13 @@ void Result<T>::writeExtendedPhase(const arma::cx_vec& statecoefs, FILE* textfil
  */
 template <typename T>
 void Result<T>::writeExtendedPhase(int stateindex, FILE* textfile){
-    arma::cx_vec statecoefs = eigvec.col(stateindex);
+    int col    = resonantOffset() + stateindex;
+    int navail = (int)eigvec.n_cols - resonantOffset();
+    if(stateindex < 0 || stateindex >= navail)
+        throw std::invalid_argument(
+            "writeReciprocalAmplitude: stateindex " + std::to_string(stateindex) +
+            " out of range [0, " + std::to_string(navail) + ")");
+    arma::cx_vec statecoefs = eigvec.col(col).subvec(0, exciton->excitonbasisdim - 1);
     writeExtendedPhase(statecoefs, textfile);
 }
 
@@ -340,39 +422,37 @@ void Result<T>::writeExtendedPhase(int stateindex, FILE* textfile){
  * @return void
  */
 template <typename T>
-void Result<T>::writeRealspaceAmplitude(const arma::cx_vec& statecoefs, int holeIndex,
-                                     const arma::rowvec& holeCell, FILE* textfile, int ncells){
-
+void Result<T>::writeRealspaceAmplitude(const arma::cx_vec& X, const arma::cx_vec& Y, int holeIndex,
+                                        const arma::rowvec& holeCell, FILE* textfile, int ncells){
+    
     arma::rowvec holePosition = system->motif.row(holeIndex).subvec(0, 2) + holeCell;
     fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\n", holePosition(0), holePosition(1), holePosition(2));
 
     double radius = arma::norm(system->bravaisLattice.row(0)) * ncells;
     arma::mat cellCombinations = system->truncateSupercell(exciton->ncell, radius);
-    arma::vec coefs = arma::zeros(cellCombinations.n_rows*system->motif.n_rows);
-    int it = 0;
-
-    // Compute probabilities
-    for(unsigned int cellIndex = 0; cellIndex < cellCombinations.n_rows; cellIndex++){
-        arma::rowvec cell = cellCombinations.row(cellIndex);
-        for (unsigned int atomIndex = 0; atomIndex < system->motif.n_rows; atomIndex++){
-            //coefs(it) = atomCoefficientSquared(atomIndex, cell, holeCell, RScoefs);
-            coefs(it) = realSpaceWavefunction(statecoefs, atomIndex, holeIndex, cell, holeCell);
-            it++;
-        }
+    arma::vec coefs = realSpaceDensity(X, holeIndex, cellCombinations, holeCell);
+    if(arma::any(Y != std::complex<double>(0.0, 0.0))){
+        coefs -= realSpaceDensity(Y, holeIndex, cellCombinations, holeCell);
     }
-
-    // Write probabilities to file
-    it = 0;
+    
+    arma::uword it = 0;
     for(unsigned int cellIndex = 0; cellIndex < cellCombinations.n_rows; cellIndex++){
         arma::rowvec cell = cellCombinations.row(cellIndex);
         for(unsigned int atomIndex = 0; atomIndex < system->motif.n_rows; atomIndex++){
             arma::rowvec position = system->motif.row(atomIndex).subvec(0, 2) + cell;
-            fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%14.11lf\n",
+            fprintf(textfile, "%11.8lf\t%11.8lf\t%11.8lf\t%14.11le\n",
                             position(0), position(1), position(2), coefs(it));
             it++;
         }
     }
     fprintf(textfile, "#\n");                              
+}
+
+template <typename T>
+void Result<T>::writeRealspaceAmplitude(const arma::cx_vec& statecoefs, int holeIndex,
+                                        const arma::rowvec& holeCell, FILE* textfile, int ncells){
+    arma::cx_vec Y = arma::zeros<arma::cx_vec>(statecoefs.n_elem);
+    writeRealspaceAmplitude(statecoefs, Y, holeIndex, holeCell, textfile, ncells);
 }
 
 /**
@@ -388,10 +468,17 @@ void Result<T>::writeRealspaceAmplitude(const arma::cx_vec& statecoefs, int hole
  */
 template <typename T>
 void Result<T>::writeRealspaceAmplitude(int stateindex, int holeIndex, 
-                                     const arma::rowvec& holeCell, FILE* textfile, int ncells){
-
-    arma::cx_vec statecoefs = eigvec.col(stateindex);
-    writeRealspaceAmplitude(statecoefs, holeIndex, holeCell, textfile, ncells);
+                                        const arma::rowvec& holeCell, FILE* textfile, int ncells){
+    int col = resonantOffset() + stateindex;
+    if(col >= (int)eigvec.n_cols){
+        throw std::invalid_argument(
+            "writeRealspaceAmplitude: stateindex " + std::to_string(stateindex) +
+            " out of range (available resonant states: " +
+            std::to_string((int)eigvec.n_cols - resonantOffset()) + ")");
+    }
+    arma::cx_vec X, Y;
+    splitXY(col, X, Y);
+    writeRealspaceAmplitude(X, Y, holeIndex, holeCell, textfile, ncells);
 }
 
 /** 
@@ -402,21 +489,22 @@ void Result<T>::writeRealspaceAmplitude(int stateindex, int holeIndex,
  */
 template <typename T>
 void Result<T>::writeEigenvalues(FILE* textfile, int n){
-
-    if(n > (int)exciton->excitonbasisdim || n < 0){
-        throw std::invalid_argument("Optional argument n must be a positive integer equal or below basisdim");
+    
+    int offset      = resonantOffset();
+    int navail      = (int)eigval.n_elem - offset;
+    int nprint      = (n == 0) ? navail : std::min(n, navail);
+    
+    if(!exciton->TDA){
+        fprintf(textfile, "%lu\n", exciton->excitonbasisdim);
+        fprintf(textfile, "%d\n", nprint);
+        for(int i = offset; i < offset + nprint; i++)
+            fprintf(textfile, " %11.7lf\n", eigval(i));
     }
-
-    // first line: number of cells
-    fprintf(textfile, "%d\n", exciton->excitonbasisdim);
-
-    // second line: how many eigenvalues will follow
-    int maxEigval = (n == 0) ? exciton->excitonbasisdim : n;
-    fprintf(textfile, "%d\n", maxEigval);
-
-    // then one eigenvalue per line
-    for(int i = 0; i < maxEigval; ++i){
-        fprintf(textfile, " %11.7lf\n", eigval(i));
+    else{
+        fprintf(textfile, "%lu\n", exciton->excitonbasisdim);
+        fprintf(textfile, "%d\n", nprint);
+        for(int i = 0; i < nprint; i++)
+            fprintf(textfile, " %11.7lf\n", eigval(i));
     }
 }
 
@@ -428,25 +516,24 @@ void Result<T>::writeEigenvalues(FILE* textfile, int n){
  */
 template <typename T>
 void Result<T>::writeStates(FILE* textfile, int n){
-    if(n > exciton->excitonbasisdim || n < 0){
-        throw std::invalid_argument("Optional argument n must be a positive integer equal or below basisdim");
-    }
-    // First write basis
-    fprintf(textfile, "%d\n", exciton->excitonbasisdim);
-    for(unsigned int i = 0; i < exciton->excitonbasisdim; i++){
+    int offset  = resonantOffset();
+    int navail  = (int)eigval.n_elem - offset;
+    int nprint  = (n == 0) ? navail : std::min(n, navail);
+    
+    // Write basis
+    fprintf(textfile, "%lu\n", exciton->excitonbasisdim);
+    for(uint64_t i = 0; i < exciton->excitonbasisdim; i++){
         arma::irowvec state = exciton->basisStates.row(i);
         arma::rowvec kpoint = system->kpoints.row(state(2));
-        int v = state(0);
-        int c = state(1);
-        fprintf(textfile, "%11.7lf\t%11.7lf\t%11.7lf\t%d\t%d\n", 
-                kpoint(0), kpoint(1), kpoint(2), v, c);
+        fprintf(textfile, "%11.7lf\t%11.7lf\t%11.7lf\t%d\t%d\n",
+                kpoint(0), kpoint(1), kpoint(2), (int)state(0), (int)state(1));
     }
-
-    int nstates = (n == 0) ? exciton->excitonbasisdim : n;  
-    for(unsigned int i = 0; i < nstates; i++){
-        for(unsigned int j = 0; j < exciton->excitonbasisdim; j++){
-            fprintf(textfile, "%11.7lf\t%11.7lf\t", 
-                    real(eigvec.col(i)(j)), imag(eigvec.col(i)(j)));
+    
+    // Write eigenvectors — resonant block only (rows 0..excitonbasisdim-1)
+    for(int i = offset; i < offset + nprint; i++){
+        for(uint64_t j = 0; j < exciton->excitonbasisdim; j++){
+            fprintf(textfile, "%11.7le\t%11.7le\t", real(eigvec.col(i)(j)), imag(eigvec.col(i)(j)));
+            // fprintf(textfile, "%11.7lf\t%11.7lf\t", real(eigvec.col(i)(j)), imag(eigvec.col(i)(j)));
         }
         fprintf(textfile, "\n");
     }
@@ -459,16 +546,15 @@ void Result<T>::writeStates(FILE* textfile, int n){
  */
 template <typename T>
 void Result<T>::writeSpin(int n, FILE* textfile){
-
-    if(n > exciton->excitonbasisdim || n < 0){
-        throw std::invalid_argument("Optional argument n must be a positive integer equal or below basisdim");
-    }
-
-    int maxState = (n == 0) ? exciton->excitonbasisdim : n;  
+    int offset  = resonantOffset();
+    int navail  = (int)eigval.n_elem - offset;
+    int nprint  = (n == 0) ? navail : std::min(n, navail);
+    
     fprintf(textfile, "n\tSt\tSe\tSh\n");
-    for(unsigned int i = 0; i < maxState; i++){
-        auto spin = spinX(i);
-        fprintf(textfile, "%d\t%11.7lf\t%11.7lf\t%11.7lf\n", i, real(spin(0)), real(spin(1)), real(spin(2)));
+    for(int i = 0; i < nprint; i++){
+        auto spin = spinX(offset + i);  // absolute column index
+        fprintf(textfile, "%d\t%11.7lf\t%11.7lf\t%11.7lf\n",
+                i + 1, real(spin(0)), real(spin(1)), real(spin(2)));
     }
 }
 
@@ -480,13 +566,27 @@ void Result<T>::writeSpin(int n, FILE* textfile){
  * @param stateindex Index of exciton.
  * @return Index of kpoint where the exciton peaks.
  */ 
+// template <typename T>
+// int Result<T>::findExcitonPeak(int stateindex){
+//     uint64_t index = eigvec.col(stateindex).index_max();
+//     int bandCombinations = exciton->valenceBands.n_elem*exciton->conductionBands.n_elem;
+//     index = (int)index/bandCombinations;
+//     return index;
+// }
 template <typename T>
 int Result<T>::findExcitonPeak(int stateindex){
-    int index = eigvec.col(stateindex).index_max();
+    arma::cx_vec X, Y;
+    splitXY(stateindex, X, Y);
     int bandCombinations = exciton->valenceBands.n_elem*exciton->conductionBands.n_elem;
-    index = (int)index/bandCombinations;
-    return index;
+    int nk = exciton->excitonbasisdim / bandCombinations;
+    arma::vec density(nk);
+    for(int i = 0; i < nk; i++){
+        density(i) = arma::norm(X.subvec(i*bandCombinations,(i+1)*bandCombinations-1)) 
+        - arma::norm(Y.subvec(i*bandCombinations,(i+1)*bandCombinations-1));
+    }
+    return density.index_max();
 }
+
 
 /**
  * Routine to determine the size of a box that contains the reciprocal unit cell as given

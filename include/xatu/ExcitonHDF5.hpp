@@ -1,4 +1,6 @@
 #pragma once
+#define ARMA_MAX_ELEM 0x200000000ULL
+#define ARMA_64BIT_WORD
 #include <armadillo>
 #include <string>
 #include "xatu/ExcitonTB.hpp"
@@ -15,9 +17,9 @@ namespace xatu {
 struct HDF5ExportOptions {
     // Name of the archive (overwritten if it exists)
     std::string filename;
-    // Number of exciton states to write, in ascending energy (0: all available)
+    // Number of resonant exciton states to write, in ascending energy (0: all available)
     int nstates = 0;
-    // Exciton coefficients
+    // Exciton coefficients (resonant block, and anti-resonant block without TDA)
     bool writeStates = false;
     // Reciprocal-space probability density on the BZ mesh
     bool writeKWF = false;
@@ -37,6 +39,7 @@ struct HDF5ExportOptions {
     const PLResult* photoluminescence = nullptr;
     // Provenance, stored as attributes
     std::string method;
+    double energyCutoff = 0.0;
     std::string systemFile;
     std::string excitonFile;
     std::string commandLine;

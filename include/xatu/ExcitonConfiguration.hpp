@@ -1,4 +1,6 @@
 #pragma once
+#define ARMA_MAX_ELEM 0x200000000ULL
+#define ARMA_64BIT_WORD
 #include <armadillo>
 #include "xatu/ConfigurationBase.hpp"
 
@@ -45,6 +47,8 @@ class ExcitonConfiguration : public ConfigurationBase{
         double ry;
         // Screening length
         double rz;
+        // Hubbard U
+        arma::vec hubbardU = {};
         // Thickness of the 2D system
         double d;
         // Calculation mode (either 'realspace' or 'reciprocalspace')
@@ -77,11 +81,21 @@ class ExcitonConfiguration : public ConfigurationBase{
         double plBroadening = 0.005;
         double plNA = 0.0;
         arma::vec plEnergy = {};
+        // Flag to compute exciton energy while taking into account the Self-Energy contribution
+        bool selfenergy = false;
+        // Potential to use in selfenergy term
+        std::string selfenergyPotential = "keldysh";
+        // Flag to set whether or not to use the Tamm-Dancoff approximation
+        bool tammdancoff = true;
+        // Flag to enable band tracking by spin continuity across k-points
+        bool bandTracking = false;
+        // Threshold for band tracking overlap ambiguity
+        double bandTrackingThreshold = 0.1;
     };
 
     public:
         configuration excitonInfo;
-        std::vector<std::string> supportedPotentials = {"keldysh", "coulomb", "rpa"};
+        std::vector<std::string> supportedPotentials = {"keldysh", "coulomb", "rpa", "hubbard"};
     
     public:
         ExcitonConfiguration();

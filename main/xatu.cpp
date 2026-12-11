@@ -31,6 +31,7 @@ int main(int argc, char* argv[]){
     TCLAP::SwitchArg        absorptionArg("a", "absorption", "Computes the absorption spectrum.", cmd, false);
     TCLAP::SwitchArg        plArg("x", "pl", "Compute the photoluminescence of the Q = 0 excitons of a 2D crystal: spectrum in <label>.pl, radiative rates in <label>.pl_states (or in <label>.h5 with -H). Settings in the pl.* keys of the exciton file.", cmd, false);
     TCLAP::ValueArg<std::string> formatArg("f", "format", "Format of the input system file.", false, "model", "model or hdf5", cmd);
+    TCLAP::SwitchArg        selfenergyprint("i", "printSelfEnergy", "Prints the contribution of self energy to the single-particle bands.", cmd, false);
 
     TCLAP::AnyOf         outputOptions;
     TCLAP::SwitchArg     energyArg("e", "energy", "Write energies.", false);
@@ -43,20 +44,25 @@ int main(int argc, char* argv[]){
     TCLAP::ValueArg<int> compressionArg("", "compression", "gzip level (0-9) of the HDF5 archive (-H).", false, 4, "level", cmd);
     TCLAP::SwitchArg outputArg("o", "output", "Write to file information about the excitons.", cmd, false);
 
-    std::vector<std::string> methods = {"diag", "davidson", "sparse", "zheevr"};
+    std::vector<std::string> methods = {"diag", "davidson", "sparse", "zheevr", "zheevr_lapack"};
     TCLAP::ValuesConstraint<std::string> allowedMethods(methods);
     TCLAP::ValueArg<std::string> methodArg("m", "method", "Method to solve the Bethe-Salpeter equation.", false, "diag", &allowedMethods, cmd);
     TCLAP::ValueArg<std::string> bandsArg("b", "bands", "Computes the bands of the system on the specified kpoints.", false, "kpoints.txt", "Filename", cmd);
     TCLAP::ValueArg<std::string> screeningArg("z", "screening", "Provides input parameters for computing the screening.", false, "model.screening", "Filename", cmd);
+    TCLAP::SwitchArg bandTrackingArg("", "bandtrack", "Enable band tracking by spin continuity when computing bands.", cmd, false);
+    TCLAP::ValueArg<double> bandTrackingThresholdArg("", "bandtrackthreshold", "Overlap ambiguity threshold for band tracking (default: 0.1).", false, 0.1, "threshold", cmd);
+    
     TCLAP::UnlabeledValueArg<std::string> systemArg("systemfile", "System file", true, "system.txt", "filename", cmd);
     TCLAP::UnlabeledValueArg<std::string> excitonArg("excitonfile", "Exciton file", false, "exciton.txt", "filename", cmd);
     cmd.parse(argc, argv);
 
     // Extract information from parsed CLI options
-    int nstates        = statesArg.getValue();
-    if (nstates < 0){
-        throw std::invalid_argument("-n must be positive, or 0 for all states.");
+    int nstatest        = statesArg.getValue();
+    if(nstatest < 0){
+        throw std::invalid_argument("-n cannot be a negative ammount");
     }
+    uint64_t nstates = static_cast<uint64_t>(nstatest);
+    double encut       = energycutoff.getValue();
     int ncells         = dftArg.getValue();
     int electronNum    = w90Arg.getValue();
     int decimals       = precisionArg.getValue();
@@ -81,6 +87,15 @@ int main(int argc, char* argv[]){
     }
     else if(rsInfo.size() > 2){
         throw std::invalid_argument("-r takes at most two values, holeIndex and ncells");
+    }
+
+    if(hdf5Arg.isSet()){
+        #ifndef ARMA_USE_HDF5
+        throw std::invalid_argument("-H requires Xatu built with HDF5 support ('make build HDF5=1', 'make xatu HDF5=1')");
+        #endif
+        if(compressionArg.getValue() < 0 || compressionArg.getValue() > 9){
+            throw std::invalid_argument("--compression must be between 0 and 9");
+        }
     }
 
     std::string systemfile  = systemArg.getValue();
@@ -113,12 +128,14 @@ int main(int argc, char* argv[]){
 
     // If bands flag is present, compute bands and exit.
     // Otherwise, init. exciton configuration.
-    if (bandsArg.isSet()){
+    if (bandsArg.isSet()) {
         xatu::SystemTB system = xatu::SystemTB(*systemConfig);
         system.setAU(dftArg.isSet());
-
-        system.solveBands(kpointsfile);
-
+        
+        bool bandTracking = excitonConfig ? excitonConfig->excitonInfo.bandTracking : bandTrackingArg.isSet();
+        double spinTol = excitonConfig ? excitonConfig->excitonInfo.bandTrackingThreshold : bandTrackingThresholdArg.getValue();
+        
+        system.solveBands(kpointsfile, bandTracking, spinTol);
         return 0;
     } else if (screeningArg.isSet() && !excitonArg.isSet()){
         throw std::invalid_argument("For screening, both screening and exciton files must be provided.");
@@ -311,8 +328,8 @@ int main(int argc, char* argv[]){
     }
 
     bulkExciton.BShamiltonian();
-    // -n 0, or more states than the BSE has, means every state
-    if (nstates == 0 || (arma::uword)nstates > bulkExciton.HBS.n_rows) {
+    // -n 0, or more states than the BSE has, means every state (TDA; the full BSE handles -n 0 itself)
+    if (bulkExciton.TDA && (nstates == 0 || (arma::uword)nstates > bulkExciton.HBS.n_rows)) {
         if (method == "davidson" || method == "sparse") {
             throw std::invalid_argument("All states (-n 0 or -n above the BSE dimension) need -m diag or -m zheevr.");
         }
@@ -321,19 +338,61 @@ int main(int argc, char* argv[]){
     if (!screeningFile.empty() && !screeningLoaded) {
         bulkExciton.saveScreening(screeningFile);
     }
-    auto results = bulkExciton.diagonalize(method, nstates);
-
-    // --ecut: the terminal, .eigval, .states, .spin and -H keep the states up to the one closest to it
-    int nshown = nstates;
-    if (energycutoff.getValue() != 0.0) {
-        nshown = (int)arma::abs(results->eigval - energycutoff.getValue()).index_min() + 1;
+    // Before diagonalization, if encut is set and method is not "diag":
+    // Warn the user and treat nstates as an upper bound
+    int nstates_print = nstates;
+    if(encut != 0.0 && method != "diag"){
+        std::cout << "Note: with method='" << method << "', -t sets an energy "
+        << "filter on the already-computed " << nstates 
+        << " states. To guarantee all states below " << encut 
+        << " eV are captured, ensure -n is set large enough." << std::endl;
     }
-
+    auto results = bulkExciton.diagonalize(method, nstates);
+    
+    // After diagonalization:
+    if(encut != 0.0){
+        int offset = results->resonantOffset();
+        // For TDA: offset=0, navail=eigval.n_elem (all states are resonant)
+        // For full BSE: offset=nstates or excitonbasisdim, navail=remaining positive states
+        int navail = (int)results->eigval.n_elem - offset;
+        
+        if(navail <= 0){
+            std::cerr << "Warning: no resonant states available." << std::endl;
+        }
+        else{
+            arma::vec resonant_eigval = results->eigval.subvec(
+                offset, results->eigval.n_elem - 1);
+            
+            arma::uvec below = arma::find(resonant_eigval <= encut);
+            
+            if(below.n_elem == 0){
+                std::cerr << "Warning: no states found below encut=" << encut
+                << " eV. Printing all " << navail
+                << " available states." << std::endl;
+                nstates_print = navail;
+            }
+            else{
+                nstates_print = (int)below.n_elem;
+                std::cout << "encut=" << encut << " eV: printing "
+                << nstates_print << " states." << std::endl;
+                
+                if(resonant_eigval(navail - 1) <= encut){
+                    std::cerr << "Warning: all " << navail
+                    << " computed states are below encut=" << encut
+                    << " eV. Increase -n to capture more states."
+                    << std::endl;
+                }
+            }
+        }
+    }
+    if(nstates == 0 && encut == 0.0){
+        nstates_print = (int)results->eigval.n_elem - results->resonantOffset();
+    }
+    
     cout << "+---------------------------------------------------------------------------+" << endl;
     cout << "|                                    Results                                |" << endl;
     cout << "+---------------------------------------------------------------------------+" << endl;
-
-    xatu::printEnergies(results, nshown, decimals);
+    xatu::printEnergies(results, nstates_print, decimals);
 
     cout << "+---------------------------------------------------------------------------+" << endl;
     cout << "|                                    Output                                 |" << endl;
@@ -354,7 +413,10 @@ int main(int argc, char* argv[]){
     bool writeHDF5 = hdf5Arg.isSet();
 
     std::unique_ptr<xatu::PLResult> pl;
-    if (plArg.isSet()){
+    if (plArg.isSet() && !bulkExciton.TDA){
+        std::cout << "Warning: -x is implemented in the Tamm-Dancoff approximation only. Skipping the photoluminescence." << std::endl;
+    }
+    else if (plArg.isSet()){
         if (bulkExciton.system->ndim != 2 || arma::norm(bulkExciton.Q) > 1E-10){
             std::cout << "Warning: -x needs a 2D crystal and Q = 0 excitons (a 3D crystal forms polaritons instead of "
                          "decaying radiatively). Skipping the photoluminescence." << std::endl;
@@ -373,7 +435,7 @@ int main(int argc, char* argv[]){
     if(writeHDF5){
         xatu::HDF5ExportOptions h5options;
         h5options.filename    = output + ".h5";
-        h5options.nstates     = nshown;
+        h5options.nstates     = nstates_print;
         h5options.writeStates = eigenstatesArg.isSet();
         h5options.writeKWF    = reciprocalArg.isSet();
         h5options.writeRSWF   = realspaceArg.isSet();
@@ -384,6 +446,7 @@ int main(int argc, char* argv[]){
         h5options.precision   = decimals;
         h5options.photoluminescence = pl.get();
         h5options.method      = method;
+        h5options.energyCutoff = encut;
         h5options.systemFile  = systemArg.getValue();
         h5options.excitonFile = excitonArg.getValue();
         for(int i = 0; i < argc; i++){
@@ -401,9 +464,21 @@ int main(int argc, char* argv[]){
 
         std::cout << "Writing eigvals to file: " << filename_en << std::endl;
         fprintf(textfile_en, "%d\n", excitonConfig->excitonInfo.ncell);
-        results->writeEigenvalues(textfile_en, nshown);
+        results->writeEigenvalues(textfile_en, nstates_print);
 
         fclose(textfile_en);
+    }
+    
+    bool writeSelfEnergy = selfenergyprint.isSet();
+    if (writeSelfEnergy){
+        std::string filename_selfen = output + ".selfenergy";
+        FILE* textfile_selfen = fopen(filename_selfen.c_str(), "w");
+        
+        std::cout << "Writing self energy to file: " << filename_selfen << std::endl;
+        
+        bulkExciton.writeBandSelfEnergy(textfile_selfen);
+        
+        fclose(textfile_selfen);
     }
     
     bool writeStates = eigenstatesArg.isSet() && !writeHDF5;
@@ -412,7 +487,7 @@ int main(int argc, char* argv[]){
         FILE* textfile_st = fopen(filename_st.c_str(), "w");
 
         std::cout << "Writing states to file: " << filename_st << std::endl;
-        results->writeStates(textfile_st, nshown);
+        results->writeStates(textfile_st, nstates_print);
 
         fclose(textfile_st);
     }
@@ -421,17 +496,13 @@ int main(int argc, char* argv[]){
     if(writeWF){
         std::string filename_kwf = output + ".kwf";
         FILE* textfile_kwf = fopen(filename_kwf.c_str(), "w");
-
         std::cout << "Writing k w.f. to file: " << filename_kwf << std::endl;
-        for(int stateindex = 0; stateindex < nstates; stateindex++){
-            if (excitonConfig->excitonInfo.submeshFactor != 1){
+        for(uint64_t stateindex = 0; stateindex < nstates_print; stateindex++){
+            if(excitonConfig->excitonInfo.submeshFactor != 1)
                 results->writeReciprocalAmplitude(stateindex, textfile_kwf);
-            }
-            else{
+            else
                 results->writeExtendedReciprocalAmplitude(stateindex, textfile_kwf);
-            }
         }
-
         fclose(textfile_kwf);
     }
     
@@ -439,22 +510,21 @@ int main(int argc, char* argv[]){
     if(writeRSWF){
         std::string filename_rswf = output + ".rswf";
         FILE* textfile_rswf = fopen(filename_rswf.c_str(), "w");
-
-        arma::uvec statesToWrite = arma::regspace<arma::uvec>(0, nstates - 1);
         std::cout << "Writing real space w.f. to file: " << filename_rswf << std::endl;
         arma::rowvec holeCell = {0., 0., 0.};
         
-        for(unsigned int i = 0; i < statesToWrite.n_elem; i++){
-            std::cout << "Writing state " << i + 1 << " out of " << statesToWrite.n_elem << std::endl;
-            results->writeRealspaceAmplitude(statesToWrite(i), holeIndex, holeCell, textfile_rswf, ncellsRSWF);
+        for(uint64_t stateindex = 0; stateindex < (uint64_t)nstates_print; stateindex++){
+            std::cout << "Writing state " << stateindex + 1 
+            << " out of " << nstates_print << std::endl;
+            results->writeRealspaceAmplitude(stateindex, holeIndex, holeCell, 
+                                             textfile_rswf, ncellsRSWF);
         }
-
         fclose(textfile_rswf);
     }
 
     bool writeAbs = absorptionArg.isSet();
     if(writeAbs){
-        std::cout << "Writing absorption spectrum fo file... " << std::endl;
+        std::cout << "Writing absorption spectrum to file... " << std::endl;
         results->writeAbsorptionSpectrum();
     }
 
@@ -476,16 +546,19 @@ int main(int argc, char* argv[]){
         FILE* textfile_spin = fopen(filename_spin.c_str(), "w");
 
         std::cout << "Writing excitons spin fo file: " << filename_spin << std::endl;
-        results->writeSpin(nshown, textfile_spin);
+        results->writeSpin(nstates_print, textfile_spin);
     }
 
     bool writeLayers = layersArg.isSet();
-    if(writeLayers){
+    if(writeLayers && !bulkExciton.TDA){
+        std::cout << "Warning: the layer character is implemented in the Tamm-Dancoff approximation only. Skipping it." << std::endl;
+    }
+    else if(writeLayers){
         std::string filename_layers = output + ".layers";
         FILE* textfile_layers = fopen(filename_layers.c_str(), "w");
 
         std::cout << "Writing layer character to file: " << filename_layers << std::endl;
-        results->writeLayerCharacter(nstates, textfile_layers);
+        results->writeLayerCharacter(nstates_print, textfile_layers);
 
         fclose(textfile_layers);
     }

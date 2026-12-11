@@ -2,6 +2,8 @@
 #define RESULTTB_HPP
 
 #pragma once
+#define ARMA_MAX_ELEM 0x200000000ULL
+#define ARMA_64BIT_WORD
 #include <armadillo>
 #include "xatu/SystemTB.hpp"
 #include "xatu/Result.hpp"
@@ -11,16 +13,16 @@
 // With an overlap present that is not what solveBands returns, so callers must undo the Lowdin
 // transformation first; see ResultTB::localOrbitalEigenvectors.
 extern "C" {
-    void skubo_w_(int* nR, int* norb, int* norb_ex, int* nstates_ex, int* nv, int* nc, int* filling,
-                  double* Rvec, double* bravaisLattice, std::complex<double>* motif, 
-                  std::complex<double>* hhop, double* shop, int* nk, double* rkx, 
-                  double* rky, double* rkz, std::complex<double>* fk_ex, double* e_ex, 
+    void skubo_w_(int* nR, int* norb, int* norb_ex, int* nv, int* nc, int* filling,
+                  double* Rvec, double* bravaisLattice, std::complex<double>* motif,
+                  std::complex<double>* hhop, double* shop, int* nk, double* rkx,
+                  double* rky, double* rkz, std::complex<double>* fk_ex, int* ldfk, double* e_ex,
                   double* eigval_stack, std::complex<double>* eigvec_stack, double* eigval_qp_stack, int* nkmesh);
 
-    void exciton_oscillator_strength_(int* nR, int* norb, int* norb_ex, int* nstates_ex, int* nv, int* nc, int* filling, 
-                  double* Rvec, double* bravaisLattice, std::complex<double>* motif, 
-                  std::complex<double>* hhop, double* shop, int* nk, double* rkx, 
-                  double* rky, double* rkz, std::complex<double>* fk_ex, double* e_ex, 
+    void exciton_oscillator_strength_(int* nR, int* norb, int* norb_ex, int* nv, int* nc, int* filling,
+                  double* Rvec, double* bravaisLattice, std::complex<double>* motif,
+                  std::complex<double>* hhop, double* shop, int* nk, double* rkx,
+                  double* rky, double* rkz, std::complex<double>* fk_ex, int* ldfk, double* e_ex,
                   double* eigval_stack, std::complex<double>* eigvec_stack, double* eigval_qp_stack, std::complex<double>* vme,
                   std::complex<double>* vme_ex, int* convert_to_au);
 }
@@ -65,6 +67,13 @@ class ResultTB : public Result<SystemTB> {
 
         // Define additional methods
         arma::cx_vec spinX(const arma::cx_vec&);
+        arma::cx_mat cachedSpinHole_;
+        arma::cx_mat cachedSpinElectron_;
+        std::vector<arma::cx_mat> spinHoleBlocks_;    // nk blocks of size npairs×npairs
+        std::vector<arma::cx_mat> spinElectronBlocks_;
+        bool spinMatricesInitialized_ = false;
+        
+        void initializeSpinMatrices();
         arma::mat velocity(int);
         arma::cx_vec velocitySingleParticle(int, int, int, std::string);
         arma::cx_mat excitonOscillatorStrength();
@@ -72,6 +81,7 @@ class ResultTB : public Result<SystemTB> {
         arma::cube layerCharacter(int nstates);
         double realSpaceWavefunction(const arma::cx_vec&, int, int,
                                      const arma::rowvec&, const arma::rowvec&);
+        arma::vec realSpaceDensity(const arma::cx_vec&, int, const arma::mat&, const arma::rowvec&);
 
         // Output and plotting
         void writeRealspaceAmplitude(const arma::cx_vec&, int, const arma::rowvec&, FILE*, int ncells = 3);

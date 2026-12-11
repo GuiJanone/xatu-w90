@@ -30,8 +30,8 @@ class Exciton {
 
         // General Exciton attributes
         int ncell_, nbands_, nrmbands_;
-        uint32_t totalCells_, excitonbasisdim_;
-        double scissor_ = 0;
+        uint64_t totalCells_, excitonbasisdim_;
+        double scissor_ = 0.0;
         arma::ivec bands_, valenceBands_, conductionBands_;
         arma::uvec bandList_;
         arma::imat basisStates_;
@@ -39,6 +39,12 @@ class Exciton {
         double cutoff_;
         bool defaultCutoff_ = true; // cutoff_ not set by the user: scaled with the full mesh in initializeHamiltonian
         arma::cx_mat HBS_;
+        arma::cx_mat HBSres_;
+        arma::cx_mat HBSares_;
+        arma::cx_mat HBScoup_;
+        arma::cx_mat choleskyL_;     // lower triangular L from chol(A-B)
+        arma::cx_mat choleskyLinv_;  // L^{-1}
+        bool         useCholesky_ = false;
 
         // General Screening attributes
         int nvalencebands_, nconductionbands_, nrmcbands_;
@@ -50,6 +56,11 @@ class Exciton {
 
         // Flags
         bool exchange = false;
+        bool selfenergy = false;
+        bool bandTracking_ = false;
+        double bandTrackingThreshold_ = 0.1;
+        
+        bool tammdancoff_ = true;
 
         arma::mat q_points;
 
@@ -65,9 +76,9 @@ class Exciton {
         // Number of unit cells along one axis
         const int& ncell = ncell_;
         // Total number of unit cells
-        const uint32_t& totalCells = totalCells_;
+        const uint64_t& totalCells = totalCells_;
         // Dimension of electron-hole pair basis used to build excitons
-        const uint32_t& excitonbasisdim = excitonbasisdim_;
+        const uint64_t& excitonbasisdim = excitonbasisdim_;
         // Number of bands participating in exciton formation, starting from the Fermi level
         const int& nbands = nbands_;
         // Remove bands starting from the Fermi level to build excited excitons directly
@@ -88,6 +99,11 @@ class Exciton {
         const double& cutoff = cutoff_;
         // Returns scissor cut value
         const double& scissor = scissor_;
+        // Returns whether or not TDA is used
+        const bool& TDA = tammdancoff_;
+        // returns whether or not to track bands according to continuity and spin
+        const bool& bandTracking = bandTracking_;
+        const double& bandTrackingThreshold = bandTrackingThreshold_;
 
         // List of valence bands used to compute the dielectric function
         const arma::ivec& valencebands = valencebands_;
@@ -120,6 +136,10 @@ class Exciton {
         void setCutoff(double);
         void setScissor(double);
         void setExchange(bool);
+        void setSelfEnergy(bool);
+        void setTDA(bool);
+        
+        
 
     protected:
         void initializeBasis();

@@ -1,4 +1,6 @@
 #pragma once
+#define ARMA_MAX_ELEM 0x200000000ULL
+#define ARMA_64BIT_WORD
 #include <armadillo>
 #include <string>
 #include <iostream>
@@ -26,7 +28,7 @@ class Lattice {
     //// Attributes
     protected:
         int ndim_, natoms_, ncells_;
-        uint32_t nk_;
+        uint64_t nk_;
         int factor_ = 1;
         double a_, c_, unitCellArea_;
         arma::mat bravaisLattice_, motif_, unitCellList_;
@@ -59,7 +61,7 @@ class Lattice {
         // Returns mesh of the Brillouin zone
         const arma::mat& meshBZ = meshBZ_;
         // Number of k points
-        const uint32_t& nk = nk_;
+        const uint64_t& nk = nk_;
         // Lattice parameters
         const double& a = a_;
         // Lattice parameters

@@ -6,6 +6,9 @@
 #include "xatu/ResultTB.hpp"
 #include "xatu/ExcitonTB.hpp"
 
+#pragma omp declare reduction(+: std::complex<double>: omp_out += omp_in) \
+initializer(omp_priv = std::complex<double>(0,0))
+
 namespace xatu {
 
 /* -------------------- Observables -------------------- */
@@ -14,84 +17,195 @@ ResultTB::ResultTB(ExcitonTB* exciton_, arma::vec& eigval_, arma::cx_mat& eigvec
     Result<SystemTB>( (Exciton<SystemTB> *)exciton_, eigval_, eigvec_){};
 
 /** 
+* Initializes the spin matrices needed for the spinX computation. No reason to recompute at every call
+*/    
+void ResultTB::initializeSpinMatrices(){
+    if(spinMatricesInitialized_) return;
+    
+    #pragma omp critical
+    {
+        if(!spinMatricesInitialized_){
+            
+            if(system->basisdim % 2 != 0){
+                throw std::invalid_argument(
+                    "initializeSpinMatrices: system basis must include spin.");
+            }
+            int nk      = system->kpoints.n_rows;
+            int nvbands = exciton->valenceBands.n_elem;
+            int ncbands = exciton->conductionBands.n_elem;
+            int npairs  = nvbands * ncbands;
+            
+            arma::cx_vec spinEigvalues = {0.5, -0.5};
+            arma::cx_vec spinVector    = arma::kron(
+                arma::ones<arma::cx_vec>(system->basisdim / 2), spinEigvalues);
+            
+            arma::cx_mat vMatrix = arma::eye<arma::cx_mat>(nvbands, nvbands);
+            arma::cx_mat cMatrix = arma::eye<arma::cx_mat>(ncbands, ncbands);
+            
+            spinHoleBlocks_.resize(nk);
+            spinElectronBlocks_.resize(nk);
+            
+            for(int k = 0; k < nk; k++){
+                arma::cx_mat spinHoleReduced(nvbands, nvbands,
+                                             arma::fill::zeros);
+                arma::cx_mat spinElectronReduced(ncbands, ncbands,
+                                                 arma::fill::zeros);
+                
+                // Hole spin matrix elements in valence band subspace
+                for(int i = 0; i < nvbands; i++){
+                    int vi = exciton_->bandToIndex[exciton->valenceBands(i)];
+                    arma::cx_vec psi_i  = exciton->eigvecKStack.slice(k).col(vi);
+                    arma::cx_vec s_psi_i = psi_i % spinVector;  // S_z |psi_i>
+                    for(int j = 0; j < nvbands; j++){
+                        int vj = exciton_->bandToIndex[exciton->valenceBands(j)];
+                        arma::cx_vec psi_j = exciton->eigvecKStack.slice(k).col(vj);
+                        spinHoleReduced(i, j) = arma::cdot(psi_j, s_psi_i);
+                    }
+                }
+                
+                // Electron spin matrix elements in conduction band subspace
+                for(int i = 0; i < ncbands; i++){
+                    int ci = exciton_->bandToIndex[exciton->conductionBands(i)];
+                    arma::cx_vec psi_i = exciton->eigvecKQStack.slice(k).col(ci);
+                    for(int j = 0; j < ncbands; j++){
+                        int cj = exciton_->bandToIndex[exciton->conductionBands(j)];
+                        arma::cx_vec psi_j  = exciton->eigvecKQStack.slice(k).col(cj);
+                        arma::cx_vec s_psi_j = psi_j % spinVector;  // S_z |psi_j>
+                        spinElectronReduced(i, j) = arma::cdot(psi_i, s_psi_j);
+                    }
+                }
+                
+                // Expand to full pair space via Kronecker products
+                // Hole:     acts on valence index → kron(c_identity, S_v)
+                // Electron: acts on conduction index → kron(S_c, v_identity)
+                spinHoleBlocks_[k]     = arma::kron(cMatrix, spinHoleReduced);
+                spinElectronBlocks_[k] = arma::kron(spinElectronReduced, vMatrix);
+            }
+            
+            spinMatricesInitialized_ = true;
+        }
+    } // end omp critical
+}
+    
+/** 
  * Routine to compute the expected Sz spin value of the electron
  * and hole that form a given exciton->
  * @param coefs Coefficients of the exciton state. Note that the coefficients must be given
  * in the exact ordering used in the exciton basis. Otherwise, wrong results will be obtained.
  * @return Vector with the total spin of the exciton, the spin of the hole and that of the electron
  */
+// arma::cx_vec ResultTB::spinX(const arma::cx_vec& coefs){
+// 
+//     if (system->basisdim % 2 != 0){
+//         throw std::invalid_argument("Error: System basis must include spin.");
+//     }
+//     // Initialize Sz for both electron and hole to zero
+//     arma::cx_double electronSpin = 0;
+//     arma::cx_double holeSpin = 0;
+//     double totalSpin = 0;
+//     arma::uword dimX = exciton->basisStates.n_rows;
+//     
+//     // Extract only the resonant part if full BSE 
+//     // not needed anymore
+//     arma::cx_vec coefsRes = (!exciton->TDA && coefs.n_elem == 2*dimX) ? arma::cx_vec(coefs.head(dimX)) : coefs;
+// 
+//     arma::cx_vec spinEigvalues = {1./2, -1./2};
+//     arma::cx_vec spinVector = arma::kron(arma::ones(system->basisdim/2), spinEigvalues);    
+//     arma::cx_vec eigvec, spinEigvec;
+// 
+//     // Initialize hole spin and electron spin operators
+//     int nvbands = exciton->valenceBands.n_elem;
+//     int ncbands = exciton->conductionBands.n_elem;
+//     int npairs = nvbands*ncbands;
+// 
+//     arma::cx_mat spinHole = arma::zeros<arma::cx_mat>(dimX, dimX);
+//     arma::cx_mat spinElectron = arma::zeros<arma::cx_mat>(dimX, dimX);
+// 
+//     arma::cx_mat vMatrix = arma::eye<arma::cx_mat>(nvbands, nvbands);
+//     arma::cx_mat cMatrix = arma::eye<arma::cx_mat>(ncbands, ncbands);
+// 
+//     // Initialize list of pairs of valence-conduction bands
+//     arma::mat bandPairs = arma::zeros(npairs, 2);
+//     int i = 0;
+//     for(double v : exciton->valenceBands){
+//         for(double c : exciton->conductionBands){
+//             bandPairs.row(i) = arma::rowvec{v, c};
+//             i++;
+//         }
+//     }
+// 
+//     for(unsigned int k = 0; k < system->kpoints.n_rows; k++){
+//         arma::cx_mat spinHoleReduced = arma::zeros<arma::cx_mat>(nvbands, nvbands);
+//         arma::cx_mat spinElectronReduced = arma::zeros<arma::cx_mat>(ncbands, ncbands);
+//         for(int i = 0; i < nvbands; i++){
+//             int vIndex = exciton_->bandToIndex[exciton->valenceBands(i)];
+//             for(int j = 0; j < nvbands; j++){
+//                 int vIndex2 = exciton_->bandToIndex[exciton->valenceBands(j)];
+//                 eigvec = exciton->eigvecKStack.slice(k).col(vIndex);
+//                 spinEigvec = eigvec % spinVector;
+//                 eigvec = exciton->eigvecKStack.slice(k).col(vIndex2);
+//                 spinHoleReduced(i,j) = arma::cdot(eigvec, spinEigvec);
+//             }
+//         }
+//         for(int i = 0; i < ncbands; i++){
+//             int cIndex = exciton_->bandToIndex[exciton->conductionBands(i)];
+//             for(int j = 0; j < ncbands; j++){
+//                 int cIndex2 = exciton_->bandToIndex[exciton->conductionBands(j)];
+//                 eigvec = exciton->eigvecKQStack.slice(k).col(cIndex2);
+//                 spinEigvec = eigvec % spinVector;
+//                 eigvec = exciton->eigvecKQStack.slice(k).col(cIndex);
+//                 spinElectronReduced(i,j) = arma::cdot(eigvec, spinEigvec);
+//             }
+//         }
+//                 
+//         spinHole.submat(k*npairs, k*npairs, (k+1)*npairs - 1, (k+1)*npairs - 1) = arma::kron(cMatrix, spinHoleReduced);
+//         spinElectron.submat(k*npairs, k*npairs, (k+1)*npairs - 1, (k+1)*npairs - 1) = arma::kron(spinElectronReduced, vMatrix);
+//     }
+// 
+//     // Perform tensor products with the remaining quantum numbers
+//     holeSpin     = -arma::cdot(coefsRes, spinHole * coefsRes);
+//     electronSpin =  arma::cdot(coefsRes, spinElectron * coefsRes);
+//     // holeSpin = -arma::cdot(coefs, spinHole*coefs);
+//     // electronSpin = arma::cdot(coefs, spinElectron*coefs);
+//     totalSpin = real((holeSpin + electronSpin));
+//     
+//     arma::cx_vec results = {totalSpin, holeSpin, electronSpin};
+//     return results;
+// }
+
 arma::cx_vec ResultTB::spinX(const arma::cx_vec& coefs){
-
-    if (system->basisdim % 2 != 0){
+    if(system->basisdim % 2 != 0)
         throw std::invalid_argument("Error: System basis must include spin.");
-    }
     
-    // Initialize Sz for both electron and hole to zero
-    arma::cx_double electronSpin = 0;
-    arma::cx_double holeSpin = 0;
-    double totalSpin = 0;
-    int dimX = exciton->basisStates.n_rows;
-
-    arma::cx_vec spinEigvalues = {1./2, -1./2};
-    arma::cx_vec spinVector = arma::kron(arma::ones(system->basisdim/2), spinEigvalues);    
-	arma::cx_vec eigvec, spinEigvec;
-
-    // Initialize hole spin and electron spin operators
-    int nvbands = exciton->valenceBands.n_elem;
-    int ncbands = exciton->conductionBands.n_elem;
-    int npairs = nvbands*ncbands;
-
-    arma::cx_mat spinHole = arma::zeros<arma::cx_mat>(dimX, dimX);
-    arma::cx_mat spinElectron = arma::zeros<arma::cx_mat>(dimX, dimX);
-
-    arma::cx_mat vMatrix = arma::eye<arma::cx_mat>(nvbands, nvbands);
-    arma::cx_mat cMatrix = arma::eye<arma::cx_mat>(ncbands, ncbands);
-
-    // Initialize list of pairs of valence-conduction bands
-    arma::mat bandPairs = arma::zeros(npairs, 2);
-    int i = 0;
-    for(double v : exciton->valenceBands){
-        for(double c : exciton->conductionBands){
-            bandPairs.row(i) = arma::rowvec{v, c};
-            i++;
-        }
-    }
-
-    for(unsigned int k = 0; k < system->kpoints.n_rows; k++){
-        arma::cx_mat spinHoleReduced = arma::zeros<arma::cx_mat>(nvbands, nvbands);
-        arma::cx_mat spinElectronReduced = arma::zeros<arma::cx_mat>(ncbands, ncbands);
-        for(int i = 0; i < nvbands; i++){
-            int vIndex = exciton_->bandToIndex[exciton->valenceBands(i)];
-            for(int j = 0; j < nvbands; j++){
-                int vIndex2 = exciton_->bandToIndex[exciton->valenceBands(j)];
-                eigvec = exciton->eigvecKStack.slice(k).col(vIndex);
-                spinEigvec = eigvec % spinVector;
-                eigvec = exciton->eigvecKStack.slice(k).col(vIndex2);
-                spinHoleReduced(i,j) = arma::cdot(eigvec, spinEigvec);
-            }
-        }
-        for(int i = 0; i < ncbands; i++){
-            int cIndex = exciton_->bandToIndex[exciton->conductionBands(i)];
-            for(int j = 0; j < ncbands; j++){
-                int cIndex2 = exciton_->bandToIndex[exciton->conductionBands(j)];
-                eigvec = exciton->eigvecKQStack.slice(k).col(cIndex2);
-                spinEigvec = eigvec % spinVector;
-                eigvec = exciton->eigvecKQStack.slice(k).col(cIndex);
-                spinElectronReduced(i,j) = arma::cdot(eigvec, spinEigvec);
-            }
-        }
-                
-        spinHole.submat(k*npairs, k*npairs, (k+1)*npairs - 1, (k+1)*npairs - 1) = arma::kron(cMatrix, spinHoleReduced);
-        spinElectron.submat(k*npairs, k*npairs, (k+1)*npairs - 1, (k+1)*npairs - 1) = arma::kron(spinElectronReduced, vMatrix);
-    }
-
-    // Perform tensor products with the remaining quantum numbers
-    holeSpin = -arma::cdot(coefs, spinHole*coefs);
-    electronSpin = arma::cdot(coefs, spinElectron*coefs);
-    totalSpin = real((holeSpin + electronSpin));
+    initializeSpinMatrices();
     
-    arma::cx_vec results = {totalSpin, holeSpin, electronSpin};
-    return results;
+    int npairs = exciton->valenceBands.n_elem * exciton->conductionBands.n_elem;
+    int nk     = system->kpoints.n_rows;
+    
+    // Sanity check before entering parallel region
+    if((int)coefs.n_elem != nk * npairs){
+        throw std::invalid_argument(
+            "spinX: coefs size " + std::to_string(coefs.n_elem) +
+            " does not match nk*npairs=" + std::to_string(nk*npairs));
+    }
+    if((int)spinHoleBlocks_.size() != nk){
+        throw std::invalid_argument(
+            "spinX: spinHoleBlocks_ size " + std::to_string(spinHoleBlocks_.size()) +
+            " does not match nk=" + std::to_string(nk));
+        }
+    arma::cx_double holeSpin = 0, electronSpin = 0;
+        
+    #pragma omp parallel for reduction(+:holeSpin, electronSpin)
+    for(int k = 0; k < nk; k++){
+        int start = k * npairs;
+        // Each thread makes its own copy of ck — no shared state
+        arma::cx_vec ck = coefs.subvec(start, start + npairs - 1);
+        holeSpin     -= arma::cdot(ck, spinHoleBlocks_[k]     * ck);
+        electronSpin += arma::cdot(ck, spinElectronBlocks_[k] * ck);
+    }
+
+    double totalSpin = real(holeSpin + electronSpin);
+    return arma::cx_vec{totalSpin, holeSpin, electronSpin};
 }
 
 
@@ -203,16 +317,21 @@ arma::cube ResultTB::layerCharacter(int nstates){
  * and the second is the relative velocity of the exciton->
  */
 arma::mat ResultTB::velocity(int index){
-
+    
+    int dimX = exciton->basisStates.n_rows; // N
+    // int eigvecDim = (!exciton->TDA) ? 2*dimX : dimX;
+    // Extract resonant block of the eigenvector for this state
+    arma::cx_vec stateCoefs = eigvec.col(index).head(dimX); // always take first N components
+    
     arma::cx_mat velocity = arma::zeros<arma::cx_mat>(3, 2);
 
     arma::cx_vec total_e_velocity = arma::zeros<arma::cx_vec>(3);
     arma::cx_vec total_h_velocity = arma::zeros<arma::cx_vec>(3);
 
     #pragma omp parallel for collapse(3)
-    for (int n = 0; n < system->nk; n++){
-    for (int j = 0; j < exciton->conductionBands.n_elem; j++){
-    for (int i = 0; i < exciton->valenceBands.n_elem; i++){
+    for (arma::uword n = 0; n < system->nk; n++){
+    for (arma::uword j = 0; j < exciton->conductionBands.n_elem; j++){
+    for (arma::uword i = 0; i < exciton->valenceBands.n_elem; i++){
 
         arma::cx_vec local_e_velocity = arma::zeros<arma::cx_vec>(3);
         arma::cx_vec local_h_velocity = arma::zeros<arma::cx_vec>(3);
@@ -221,22 +340,22 @@ arma::mat ResultTB::velocity(int index){
         int c = exciton->conductionBands(j);
         int eigvecIndex = n*exciton->valenceBands.n_elem * exciton->conductionBands.n_elem + j*exciton->valenceBands.n_elem + i;
 
-        std::complex<double> coef = eigvec.col(index)(eigvecIndex);
+        std::complex<double> coef = stateCoefs(eigvecIndex);
 
-        for (int jp = 0; jp < exciton->conductionBands.n_elem; jp++){
+        for (arma::uword jp = 0; jp < exciton->conductionBands.n_elem; jp++){
             int cp = exciton->conductionBands(jp);
             arma::cx_vec velocitySP = velocitySingleParticle(cp, c, n, "conduction");
 
             int eigvecIndexP = n*exciton->valenceBands.n_elem * exciton->conductionBands.n_elem + jp*exciton->valenceBands.n_elem + i;
-            local_e_velocity += velocitySP * coef * std::conj(eigvec.col(index)(eigvecIndexP));
+            local_e_velocity += velocitySP * coef * std::conj(stateCoefs(eigvecIndexP));
         }
 
-        for (int ip = 0; ip < exciton->valenceBands.n_elem; ip++){
+        for (arma::uword ip = 0; ip < exciton->valenceBands.n_elem; ip++){
             int vp = exciton->valenceBands(ip);
             arma::cx_vec velocitySP = velocitySingleParticle(v, vp, n, "valence");
 
             int eigvecIndexP = n*exciton->valenceBands.n_elem * exciton->conductionBands.n_elem + j*exciton->valenceBands.n_elem + ip;
-            local_h_velocity += velocitySP * coef * std::conj(eigvec.col(index)(eigvecIndexP));
+            local_h_velocity += velocitySP * coef * std::conj(stateCoefs(eigvecIndexP));
         }
 
         #pragma omp critical
@@ -340,15 +459,21 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     int nR = system->unitCellList.n_rows;
     int norb = system->basisdim;
     int norb_ex = exciton->excitonbasisdim;
-    int nstates_ex = m_eigval.n_elem;
+    // Full BSE: each eigenvector column holds (X, Y), and with negative-energy partners in the spectrum
+    // the excitations are its upper half (resonantOffset)
+    const int offset = resonantOffset();
+    int ldfk = m_eigvec.n_rows;
+    int nstates_ex = m_eigval.n_elem - offset;
+    arma::cx_mat eigvec_pos = m_eigvec.cols(offset, offset + nstates_ex - 1);
     int filling = system->filling;
     int nv = exciton->valenceBands.n_elem;
     int nc = exciton->conductionBands.n_elem;
+    
 
     arma::mat Rvec = system->unitCellList;
     // Extend bravais lattice to 3x3 matrix
     arma::mat R = arma::zeros(3, 3);
-    for (int i = 0; i < system->bravaisLattice.n_rows; i++){
+    for (arma::uword i = 0; i < system->bravaisLattice.n_rows; i++){
         R.row(i) = system->bravaisLattice.row(i);
     }
 
@@ -357,7 +482,7 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     arma::cx_cube hhop = system->hamiltonianMatrices;
     arma::cube shop(arma::size(hhop));
     if (system->overlapMatrices.empty()){
-        for (int i = 0; i < hhop.n_slices; i++){
+        for (arma::uword i = 0; i < hhop.n_slices; i++){
             shop.slice(i) = arma::eye(size(hhop.slice(i)));
         }
     }
@@ -376,16 +501,16 @@ arma::cx_mat ResultTB::excitonOscillatorStrength(){
     eigval_sp.tail_rows(nc) -= exciton->scissor;
     arma::cx_cube eigvec_sp = localOrbitalEigenvectors();
     // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
-    arma::vec eigval_ex = m_eigval;
+    arma::vec eigval_ex = m_eigval.subvec(offset, m_eigval.n_elem - 1);
 
     arma::cx_cube vme_ex = arma::zeros<arma::cx_cube>(3, nstates_ex, 2);
 
     std::complex<double>* vme = new std::complex<double>[3*nk*(nv + nc)*(nv + nc)];
     int convert_to_au = 1;
 
-    exciton_oscillator_strength_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
+    exciton_oscillator_strength_(&nR, &norb, &nstates_ex, &nv, &nc, &filling,
              Rvec.memptr(), R.memptr(), positions.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
-             rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
+             rky.memptr(), rkz.memptr(), eigvec_pos.memptr(), &ldfk, eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
              eigval_qp.memptr(), vme, vme_ex.memptr(), &convert_to_au);
 
     delete[] vme;
@@ -486,17 +611,21 @@ double ResultTB::realSpaceWavefunction(const arma::cx_vec& BSEcoefs, int electro
 
     std::complex<double> imag(0, 1);
     double totalAmplitude = 0;
-    arma::cx_vec eigvec = arma::cx_vec(BSEcoefs);
+    arma::uword dimX = exciton->basisStates.n_rows;
+    // Project to resonant block if full BSE eigenvector is passed
+    arma::cx_vec eigvec = (!exciton->TDA && BSEcoefs.n_elem == 2*dimX) ? arma::cx_vec(BSEcoefs.head(dimX)) : arma::cx_vec(BSEcoefs);
     int eOrbitals = system->orbitals(system->motif.row(electronIndex)(3));
     int hOrbitals = system->orbitals(system->motif.row(holeIndex)(3));
+
+    
 
     // Compute index corresponding to electron and hole
     int eIndex = 0;
     int hIndex = 0;
-    for(unsigned int i = 0; i < electronIndex; i++){
+    for(int i = 0; i < electronIndex; i++){
         eIndex += system->orbitals(system->motif.row(i)(3));
     }
-    for(unsigned int i = 0; i < holeIndex; i++){
+    for(int i = 0; i < holeIndex; i++){
         hIndex += system->orbitals(system->motif.row(i)(3));
     }
     eigvec = addExponential(eigvec, eCell - hCell);
@@ -529,6 +658,76 @@ double ResultTB::realSpaceWavefunction(const arma::cx_vec& BSEcoefs, int electro
     return totalAmplitude;
 };
 
+/**
+ * Method to compute the real-space amplitude of an exciton state on every atom of a list of unit cells at once.
+ * @details Same quantity as realSpaceWavefunction, for all electron positions: with
+ * F_{alpha beta}(k) = sum_{c,v} A_{kcv} C_alpha(c,k) conj(V_beta(v,k)) (alpha: electron orbital, beta: orbital of the
+ * hole atom), the amplitude on atom e of cell R is sum_{alpha in e, beta} |sum_k F_{alpha beta}(k) exp(ik.(R - Rh))|^2.
+ * F is built once per state and the sum over k is one matrix product with the phases, instead of rebuilding the
+ * band coefficients for every cell, atom and orbital pair (MoS2 36x36, 20 states: ~240 s -> < 1 s).
+ * @param BSEcoefs State whose real-space amplitude we want to obtain.
+ * @param holeIndex Index of atom where we put the hole.
+ * @param cells Unit cells of the electron, one per row.
+ * @param hCell Unit cell of the hole.
+ * @return Amplitudes, index atom + cell*natoms.
+ */
+arma::vec ResultTB::realSpaceDensity(const arma::cx_vec& BSEcoefs, int holeIndex,
+                                     const arma::mat& cells, const arma::rowvec& hCell){
+
+    arma::uword dimX = exciton->basisStates.n_rows;
+    // Project to resonant block if full BSE eigenvector is passed
+    arma::cx_vec eigvec = (!exciton->TDA && BSEcoefs.n_elem == 2*dimX) ? arma::cx_vec(BSEcoefs.head(dimX)) : arma::cx_vec(BSEcoefs);
+    const arma::uword nv = exciton->valenceBands.n_elem, nc = exciton->conductionBands.n_elem;
+    const arma::uword nk = system->nk, norb = system->basisdim, natoms = system->motif.n_rows;
+    if (eigvec.n_elem != nk*nv*nc){
+        throw std::runtime_error(
+            "realSpaceDensity: coefs length " + std::to_string(eigvec.n_elem) +
+            " does not match nk*nv*nc = " + std::to_string(nk*nv*nc) +
+            ". Pass only the resonant block when tammdancoff is off.");
+    }
+    int hIndex = 0;
+    for(int i = 0; i < holeIndex; i++){
+        hIndex += system->orbitals(system->motif.row(i)(3));
+    }
+    const arma::uword hOrbitals = system->orbitals(system->motif.row(holeIndex)(3));
+
+    // F(alpha + norb*beta, k); the coefficients of k are ordered (c, v) with v fastest
+    arma::cx_mat F(norb*hOrbitals, nk);
+    #pragma omp parallel for
+    for(arma::uword k = 0; k < nk; k++){
+        const arma::cx_mat Ak(eigvec.memptr() + k*nc*nv, nv, nc);
+        const arma::cx_mat C = exciton->eigvecKQStack.slice(k).cols(nv, nv + nc - 1);
+        const arma::cx_mat V = exciton->eigvecKStack.slice(k).submat(hIndex, 0, hIndex + hOrbitals - 1, nv - 1);
+        F.col(k) = arma::vectorise(C * Ak.st() * V.t());
+    }
+
+    // Sum over k with exp(ik.(R - Rh)), in chunks of cells to bound the size of the phase matrix
+    arma::vec amplitudes(cells.n_rows*natoms, arma::fill::zeros);
+    const std::complex<double> imag(0, 1);
+    const arma::uword chunk = 256;
+    for(arma::uword c0 = 0; c0 < cells.n_rows; c0 += chunk){
+        const arma::uword c1 = std::min<arma::uword>(cells.n_rows, c0 + chunk) - 1;
+        arma::mat R = cells.rows(c0, c1);
+        R.each_row() -= hCell;
+        const arma::mat G2 = arma::square(arma::abs(F * arma::exp(imag*(system->kpoints * R.t()))));
+        for(arma::uword c = c0; c <= c1; c++){
+            arma::uword eIndex = 0;
+            for(arma::uword atom = 0; atom < natoms; atom++){
+                const arma::uword eOrbitals = system->orbitals(system->motif.row(atom)(3));
+                double sum = 0;
+                for(arma::uword beta = 0; beta < hOrbitals; beta++){
+                    for(arma::uword alpha = eIndex; alpha < eIndex + eOrbitals; alpha++){
+                        sum += G2(alpha + norb*beta, c - c0);
+                    }
+                }
+                amplitudes(atom + c*natoms) = sum;
+                eIndex += eOrbitals;
+            }
+        }
+    }
+    return amplitudes;
+}
+
 /* -------------------- Output -------------------- */
 
 /**
@@ -549,19 +748,8 @@ void ResultTB::writeRealspaceAmplitude(const arma::cx_vec& statecoefs, int holeI
 
     double radius = arma::norm(system->bravaisLattice.row(0)) * ncells;
     arma::mat cellCombinations = system->truncateSupercell(exciton->ncell, radius);
-    arma::vec coefs = arma::zeros(cellCombinations.n_rows*system->motif.n_rows);
-    int it = 0;
-
     // Compute probabilities
-    #pragma omp parallel for
-    for(unsigned int cellIndex = 0; cellIndex < cellCombinations.n_rows; cellIndex++){
-        arma::rowvec cell = cellCombinations.row(cellIndex);
-        for (unsigned int atomIndex = 0; atomIndex < system->motif.n_rows; atomIndex++){
-            int idx = atomIndex + cellIndex*system->motif.n_rows;
-            //coefs(it) = atomCoefficientSquared(atomIndex, cell, holeCell, RScoefs);
-            coefs(idx) = realSpaceWavefunction(statecoefs, atomIndex, holeIndex, cell, holeCell);
-        }
-    }
+    arma::vec coefs = realSpaceDensity(statecoefs, holeIndex, cellCombinations, holeCell);
 
     // Write probabilities to file
     for(unsigned int cellIndex = 0; cellIndex < cellCombinations.n_rows; cellIndex++){
@@ -588,7 +776,12 @@ void ResultTB::writeAbsorptionSpectrum(){
     int nR = system->unitCellList.n_rows;
     int norb = system->basisdim;
     int norb_ex = exciton->excitonbasisdim;
-    int nstates_ex = m_eigval.n_elem;
+    // Full BSE: each eigenvector column holds (X, Y), and with negative-energy partners in the spectrum
+    // the excitations are its upper half (resonantOffset)
+    const int offset = resonantOffset();
+    int ldfk = m_eigvec.n_rows;
+    int nstates_ex = m_eigval.n_elem - offset;
+    arma::cx_mat eigvec_pos = m_eigvec.cols(offset, offset + nstates_ex - 1);
     int filling = system->filling;
     int nv = exciton->valenceBands.n_elem;
     int nc = exciton->conductionBands.n_elem;
@@ -596,7 +789,7 @@ void ResultTB::writeAbsorptionSpectrum(){
     arma::mat Rvec = system->unitCellList;
     // Extend bravais lattice to 3x3 matrix
     arma::mat R = arma::zeros(3, 3);
-    for (int i = 0; i < system->bravaisLattice.n_rows; i++){
+    for (arma::uword i = 0; i < system->bravaisLattice.n_rows; i++){
         R.row(i) = system->bravaisLattice.row(i);
     }
 
@@ -624,7 +817,7 @@ void ResultTB::writeAbsorptionSpectrum(){
     eigval_sp.tail_rows(nc) -= exciton->scissor;
     arma::cx_cube eigvec_sp = localOrbitalEigenvectors();
     // The Fortran converts the exciton energies to Hartree in place, so it gets a copy
-    arma::vec eigval_ex = m_eigval;
+    arma::vec eigval_ex = m_eigval.subvec(offset, m_eigval.n_elem - 1);
 
     // BZ sums are weighted by the full mesh: a submesh keeps its spacing but covers part of the BZ
     int nkmesh = exciton->totalCells;
@@ -634,9 +827,9 @@ void ResultTB::writeAbsorptionSpectrum(){
                     nstates_ex, norb_ex, m_eigval.max());
     }
 
-    skubo_w_(&nR, &norb, &norb_ex, &nstates_ex, &nv, &nc, &filling, 
+    skubo_w_(&nR, &norb, &nstates_ex, &nv, &nc, &filling,
              Rvec.memptr(), R.memptr(), positions.memptr(), hhop.memptr(), shop.memptr(), &nk, rkx.memptr(),
-             rky.memptr(), rkz.memptr(), m_eigvec.memptr(), eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
+             rky.memptr(), rkz.memptr(), eigvec_pos.memptr(), &ldfk, eigval_ex.memptr(), eigval_sp.memptr(), eigvec_sp.memptr(),
              eigval_qp.memptr(), &nkmesh);
 }
 
@@ -798,18 +991,33 @@ arma::cx_cube ResultTB::positionMatrices() const {
     return positions;
 }
 
-arma::cx_vec ResultTB::addExponential(arma::cx_vec& coefs, const arma::rowvec& cell){
 
+arma::cx_vec ResultTB::addExponential(arma::cx_vec& coefs, const arma::rowvec& cell){
     arma::vec product = system->kpoints * cell.t();
     std::complex<double> imag(0, 1);
-    arma::cx_vec exponentials = arma::exp(imag*product);
-    int nBandCombinations = exciton->valenceBands.n_elem*exciton->conductionBands.n_elem;
+    arma::cx_vec exponentials = arma::exp(imag * product);
+    int nBandCombinations = exciton->valenceBands.n_elem * exciton->conductionBands.n_elem;
     exponentials = arma::kron(exponentials, arma::ones<arma::cx_vec>(nBandCombinations));
-
+    
+    // Guard against size mismatch
+    if (coefs.n_elem != exponentials.n_elem){
+        throw std::runtime_error(
+            "addExponential: coefs length " + std::to_string(coefs.n_elem) +
+            " does not match exponentials length " + std::to_string(exponentials.n_elem) +
+            ". Pass only the resonant block when tammdancoff is off.");
+    }
     coefs = coefs % exponentials;
-
     return coefs;
 }
+
+/**
+ * Method to get only the resonant block of the BSE
+ * @return resonant block
+ */
+// arma::cx_vec resonantBlock(const arma::cx_vec& v) const {
+//     int dimX = exciton->basisStates.n_rows;
+//     return (!exciton->TDA && (int)v.n_elem == 2*dimX) ? arma::cx_vec(v.head(dimX)) : v;
+// }
 
 }
 

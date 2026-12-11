@@ -78,7 +78,15 @@ void ExcitonConfiguration::parseContent(){
         }
         else if(arg == "dielectric"){
             std::vector<double> eps = parseLine<double>(content[0]);
-            excitonInfo.eps = arma::vec(eps);
+            if ( eps.size() == 3){
+                excitonInfo.eps = arma::join_cols( arma::vec(eps), arma::vec({eps[2],eps[2]}) ) ;
+            }
+            if ( eps.size() == 4){
+                excitonInfo.eps = arma::join_cols( arma::vec(eps), arma::vec( {0.5 * ( eps[2] + eps[3] )} )  );
+            }
+            if ( eps.size() == 5){
+                excitonInfo.eps = arma::vec(eps);
+            }
         }
         else if(arg == "coulomb.epsilon"){
             std::vector<double> eps = parseLine<double>(content[0]);
@@ -115,12 +123,30 @@ void ExcitonConfiguration::parseContent(){
         }
         else if(arg == "exchange.potential"){
             std::string str = parseWord(content[0]);
-            std::cout << arg << " " << str << std::endl;
+            //std::cout << arg << " " << str << std::endl;
             excitonInfo.exchangePotential = str;
+        }
+        else if(arg == "selfenergy"){
+            std::string str = parseWord(content[0]);
+            if ((str != "true") && (str != "false")){
+                throw std::invalid_argument("Self-Energy option must be set to 'true' or 'false'.");
+            }
+            if (str == "true"){
+                excitonInfo.selfenergy = true;
+            }
+        }
+        else if(arg == "selfenergy.potential"){
+            std::string str = parseWord(content[0]);
+            //std::cout << arg << " " << str << std::endl;
+            excitonInfo.selfenergyPotential = str;
         }
         else if(arg == "potential"){
             std::string str = parseWord(content[0]);
             excitonInfo.potential = str;
+        }
+        else if(arg == "hubbardu"){
+            std::vector<double> hubbardU = parseLine<double>(content[0]);
+            excitonInfo.hubbardU = arma::vec(hubbardU);
         }
         else if(arg == "scissor"){
             excitonInfo.scissor = parseScalar<double>(content[0]);
@@ -163,6 +189,27 @@ void ExcitonConfiguration::parseContent(){
         else if(arg == "pl.energy"){
             excitonInfo.plEnergy = arma::vec(parseLine<double>(content[0]));
         }
+        else if(arg == "tammdancoff"){
+            std::string str = parseWord(content[0]);
+            if ((str != "true") && (str != "false")){
+                throw std::invalid_argument("Tamm-Dancoff approximation option must be set to 'true' or 'false'.");
+            }
+            if (str == "false"){
+                excitonInfo.tammdancoff = false;
+            }
+        }
+        else if(arg == "bandtracking"){
+            std::string str = parseWord(content[0]);
+            if ((str != "true") && (str != "false")){
+                throw std::invalid_argument("Band tracking option must be set to 'true' or 'false'.");
+            }
+            if (str == "true"){
+                excitonInfo.bandTracking = true;
+            }
+        }
+        else if(arg == "bandtrackingthreshold"){
+            excitonInfo.bandTrackingThreshold = parseScalar<double>(content[0]);
+        }
         else{    
             std::cout << "Unexpected argument: " << arg << ", skipping block..." << std::endl;
         }
@@ -183,7 +230,8 @@ void ExcitonConfiguration::checkContentCoherence(){
     if(excitonInfo.bands.empty() && excitonInfo.nbands == 0){
         throw std::logic_error("'bands' must be specified");
     };
-    if(excitonInfo.eps.empty()){
+    // The dielectric environment is needed by every potential except the on-site/nearest-neighbour Hubbard model
+    if(excitonInfo.eps.empty() && excitonInfo.potential != "hubbard"){
         throw std::logic_error("'dielectric' must be specified");
     };
     if(excitonInfo.cutoff < 0){
@@ -205,24 +253,53 @@ void ExcitonConfiguration::checkContentCoherence(){
     };
 
     bool potentialFound = false;
+    bool selfenergyPotentialFound = false;
     for (auto potential : supportedPotentials){
         if(excitonInfo.potential == potential){
             potentialFound = true;
         }
+        if(excitonInfo.selfenergy && excitonInfo.selfenergyPotential == potential){
+            selfenergyPotentialFound = true;
+        }
     }
     if (!potentialFound){
-        throw std::invalid_argument("Specified 'potential' not supported. Use 'keldysh', 'coulomb' or 'rpa'");
+        throw std::invalid_argument("Specified 'potential' not supported. Use 'keldysh', 'coulomb', 'rpa' or 'hubbard'");
     }
     if ((excitonInfo.epsPar != 1 || excitonInfo.epsPerp != 1) && excitonInfo.potential != "coulomb"){
         throw std::invalid_argument("'coulomb.epsilon' screens the direct term of 'potential coulomb' only.");
     }
+    if (excitonInfo.eps.n_elem >= 6){
+        throw std::logic_error("Dielectric environment has too many elements");
+    }
+    if (excitonInfo.potential == "hubbard" && excitonInfo.hubbardU.empty()){
+        throw std::invalid_argument("Specified 'hubbard' potential needs a non-zero Hubbard U defined");
+    }
+    if (excitonInfo.potential == "hubbard" && excitonInfo.mode != "realspace"){
+        throw std::invalid_argument("Specified 'hubbard' potential only implemented for interactions in real space");
+    }
+    if (excitonInfo.hubbardU.n_elem >= 4){
+        throw std::logic_error("Hubbard interaction strength U has too many elements");
+    }
     // The RPA W would include the BSE transitions themselves, so there is no 'rpa' exchange; 'crpa'
     // screens the bare interaction only with the transitions outside the BSE window (q2d_atomic).
     if (excitonInfo.exchange && excitonInfo.exchangePotential != "keldysh" && excitonInfo.exchangePotential != "coulomb"
-        && excitonInfo.exchangePotential != "ccoulomb" && excitonInfo.exchangePotential != "crpa"){
+        && excitonInfo.exchangePotential != "ccoulomb" && excitonInfo.exchangePotential != "crpa"
+        && excitonInfo.exchangePotential != "hubbard"){
         throw std::invalid_argument("Specified 'exchange.potential' not supported. Use 'keldysh', 'coulomb' (bare), "
-                                    "'ccoulomb' (Coulomb screened by the bands outside the BSE window) "
-                                    "or 'crpa' (q2d_atomic, RPA screening by the bands outside the BSE window).");
+                                    "'ccoulomb' (Coulomb screened by the bands outside the BSE window), "
+                                    "'crpa' (q2d_atomic, RPA screening by the bands outside the BSE window) or 'hubbard'.");
+    }
+    if (excitonInfo.exchange && excitonInfo.exchangePotential == "hubbard" && excitonInfo.mode != "realspace"){
+        throw std::invalid_argument("'exchange.potential hubbard' is only implemented for interactions in real space");
+    }
+    if (excitonInfo.selfenergy && !selfenergyPotentialFound){
+        throw std::invalid_argument("Specified 'selfenergy.potential' not supported. Use 'keldysh', 'coulomb' or 'hubbard'");
+    }
+    if (excitonInfo.selfenergy && excitonInfo.potential == "rpa"){
+        throw std::invalid_argument("'selfenergy' is not implemented with 'potential rpa' (the self-energy uses the direct potential).");
+    }
+    if (excitonInfo.selfenergy && excitonInfo.selfenergyPotential == "rpa"){
+        throw std::invalid_argument("'selfenergy.potential rpa' is not implemented.");
     }
     if (!excitonInfo.formfactorFile.empty() && excitonInfo.mode != "reciprocalspace"){
         throw std::invalid_argument("'formfactor.file' in the exciton file sets the on-site value of the reciprocal-space Coulomb kernel: set 'gcutoff'.");

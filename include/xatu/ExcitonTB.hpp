@@ -93,7 +93,7 @@ class ExcitonTB : public Exciton<SystemTB> {
     private:
         
         // Keldysh potential constants
-        double eps_m_, eps_s_, r0_, ry_, rz_;
+        double eps_m_ = 0.0, eps_s_ = 0.0, r0_ = 0.0, ry_ = 0.0, rz_ = 0.0;
         // Constant dielectric tensor of the direct-term Coulomb potential (coulomb.epsilon)
         double epsPar_ = 1, epsPerp_ = 1;
         // Ewald split of the k-space Coulomb kernel: width, atom of each orbital, short-range matrices
@@ -109,16 +109,25 @@ class ExcitonTB : public Exciton<SystemTB> {
         std::vector<arma::mat> onsiteDelta_;
         // ccoulomb exchange: remote-band screening (3D eps_par, eps_perp; 2D r0) and its switch-off length
         double epsOutPar_ = 1, epsOutPerp_ = 1, r0Out_ = 0, lambdaOut_ = 0;
-        double regularization_;
+        // 0 = not set: initializeHamiltonian() then uses the lattice parameter (as the configuration-file path does)
+        double regularization_ = 0.0;
+        
+        // Hubbard interaction strength
+        double hubbardU_;
+        double hubbardU1_;
+        double hubbarddist_;
 
         // Flags
         std::string gauge_ = "lattice";
         std::string mode_  = "realspace";
         std::string potential_ = "keldysh";
         std::string exchangePotential_ = "keldysh";
+        std::string selfenergyPotential_ = "keldysh";
 
         // Internals for BSE
         arma::cx_mat ftMotifQ;
+        arma::cx_cube ftMotifQ3;
+        arma::cx_mat ftMotifHartree;   // q = 0 transform of the self-energy Hartree term (hartreeMotifFT)
         arma::cx_cube ftMotifStack;
         std::complex<double> ftX;
         arma::mat potentialMat;
@@ -217,6 +226,12 @@ class ExcitonTB : public Exciton<SystemTB> {
         const double& ry = ry_;
         // Returns effective screening length rz
         const double& rz = rz_;
+        // Returns hubbard interaction strength U
+        const double& hubbardU = hubbardU_;
+        // Returns hubbard interaction strength J
+        const double& hubbardU1 = hubbardU1_;
+        // Returns range of hubbard interaction J
+        const double& hubbarddist = hubbarddist_;
         // Returns regularization distance
         const double& regularization = regularization_;
         // Returns gauge for Bloch states
@@ -258,11 +273,11 @@ class ExcitonTB : public Exciton<SystemTB> {
     public:
         // Specify number of bands participating (int)
         ExcitonTB(const SystemConfiguration&, int ncell = 20, int nbands = 1, int nrmbands = 0, 
-                 const arma::rowvec& parameters = {1, 5, 1, 1, 1}, const arma::rowvec& Q = {0., 0., 0.});
+                 const arma::rowvec& parameters = {1, 5, 1, 1, 1, 1}, const arma::rowvec& Q = {0., 0., 0.});
 
         // Specify which bands participate (vector with band numbers)
         ExcitonTB(const SystemConfiguration&, int ncell = 20, const arma::ivec& bands = {0, 1}, 
-                 const arma::rowvec& parameters = {1, 5, 1, 1, 1}, const arma::rowvec& Q = {0., 0., 0.});
+                 const arma::rowvec& parameters = {1, 5, 1, 1, 1, 1}, const arma::rowvec& Q = {0., 0., 0.});
         
         // Use two files: the mandatory one for system config., and one for exciton config.
         ExcitonTB(const SystemConfiguration&, const ExcitonConfiguration&);
@@ -272,11 +287,11 @@ class ExcitonTB : public Exciton<SystemTB> {
 
         // Initialize exciton passing directly a System object instead of a file using removed bands
         ExcitonTB(std::shared_ptr<SystemTB>, int ncell = 20, int nbands = 1, int nrmbands = 0, 
-                 const arma::rowvec& parameters = {1, 5, 1, 1, 1}, const arma::rowvec& Q = {0., 0., 0.});
+                 const arma::rowvec& parameters = {1, 5, 1, 1, 1, 1}, const arma::rowvec& Q = {0., 0., 0.});
 
         // Initialize exciton passing directly a System object instead of a file using bands vector
         ExcitonTB(std::shared_ptr<SystemTB>, int ncell = 20, const arma::ivec& bands = {0, 1}, 
-                 const arma::rowvec& parameters = {1, 5, 1, 1, 1}, const arma::rowvec& Q = {0., 0., 0.});
+                 const arma::rowvec& parameters = {1, 5, 1, 1, 1, 1}, const arma::rowvec& Q = {0., 0., 0.});
 
         // Initialize exciton passing directly a System object instead of a screening
         ExcitonTB(const SystemConfiguration&, int ncell, int nbands, int nrmbands,
@@ -299,13 +314,18 @@ class ExcitonTB : public Exciton<SystemTB> {
         void setExchangePotential(std::string);
         void setq_points_list(arma::mat);
         void setPercentage(double);
+        void setBandTracking(bool);
+        void setBandTrackingThreshold(double);
 
     private:
         // Potentials
         double keldysh(arma::rowvec);
+        double keldyshBare(arma::rowvec);
         void STVH0(double, double*);
         double coulomb(arma::rowvec);
         double screenedCoulomb(arma::rowvec);
+        double coulombBare(arma::rowvec);
+        double hubbard(arma::rowvec);
         potptr selectPotential(std::string);
 
         // Fourier transforms
@@ -318,11 +338,12 @@ class ExcitonTB : public Exciton<SystemTB> {
         double constrainedCoulombCorrection(const arma::rowvec&) const;
         double keldyshFT(arma::rowvec) const;
         std::complex<double> rpaFT(int g, int g2, arma::rowvec) const;
-        std::complex<double> motifFourierTransform(int, int, const arma::rowvec&, const arma::mat&, potptr);
-        arma::cx_mat motifFTMatrix(const arma::rowvec&, const arma::mat&, potptr);
+        std::complex<double> motifFourierTransform(int, int, const arma::rowvec&, const arma::mat&, potptr, bool taper = false);
+        arma::cx_mat motifFTMatrix(const arma::rowvec&, const arma::mat&, potptr, bool taper = false);
         // Lattice vectors for the real-space lattice sums of the interaction; see the definition.
         arma::mat interactionCells() const;
         arma::mat bondCells(double) const;
+        arma::cx_mat hartreeMotifFT();
         arma::cx_mat extendMotifFT(const arma::cx_mat&);
 
         // Interaction matrix elements
@@ -354,6 +375,15 @@ class ExcitonTB : public Exciton<SystemTB> {
 
         // Diagonalization
         ResultTB* diagonalizeRaw(std::string method = "diag", int nstates = 8) override;
+
+        // Full BSE (Casida form): reduction of M = s3 K to a Hermitian problem, and its solution
+        uint64_t casidaNullity_ = 0;     // number of zero modes of K (pivoted Cholesky)
+        arma::cx_mat casidaNullVectors_; // orthonormal null vectors of K (pivoted Cholesky)
+        bool choleskyTriangular_ = false; // choleskyL_ is the plain (unpivoted) lower-triangular factor of K
+        bool allowKrylov_ = true;         // 'zheevr' may use the block Krylov solver ('zheevr_lapack' forbids it)
+        void reduceCasida();
+        void formCasidaS();
+        void diagonalizeCasida(std::string method, int nstates, arma::vec& eigval, arma::cx_mat& eigvec);
 
         // Static dielectric function
         int fetchReciprocalLatticeVector(arma::rowvec);
@@ -451,6 +481,8 @@ class ExcitonTB : public Exciton<SystemTB> {
         void computeAveragedDielectricMatrix(const arma::mat&);
         void compute_ScreenedPotential_regularization(bool);
         void invertDielectricMatrix();
+        std::complex<double> selfenergyTerm(bool, uint64_t, uint64_t, const arma::cx_vec&, const arma::cx_vec&);
+        void writeBandSelfEnergy(FILE*);
         void BShamiltonian();
         void BShamiltonian(const arma::imat& basis);
         std::unique_ptr<ResultTB> diagonalize(std::string method = "diag", int nstates = 8);
